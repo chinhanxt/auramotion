@@ -54,6 +54,7 @@ const ROUTES: Record<string, Record<string, unknown>> = {
   "muse/accounts": await import("@/app/api/admin/muse/accounts/route"),
   "muse/accounts/[id]": await import("@/app/api/admin/muse/accounts/[id]/route"),
   "muse/accounts/[id]/renew": await import("@/app/api/admin/muse/accounts/[id]/renew/route"),
+  "muse/accounts/[id]/cookies": await import("@/app/api/admin/muse/accounts/[id]/cookies/route"),
   "muse/accounts/[id]/quota": await import("@/app/api/admin/muse/accounts/[id]/quota/route"),
   "muse/status": await import("@/app/api/admin/muse/status/route"),
   "muse/video-block/clear": await import("@/app/api/admin/muse/video-block/clear/route"),
@@ -316,6 +317,54 @@ describe("admin v2 routes", () => {
     const status = await json(call("muse/status", "GET"));
     expect(status.body.tasks).toEqual([{ id: "a", status: "running" }]);
     expect(status.body.videoBlocked).toBeNull();
+  });
+
+  it("muse cookies: update one account then renew; auto-import newest cookie file once", async () => {
+    const exported = [
+      { name: "hatch_sess", value: "sess-value-123456", expirationDate: 1900000000.5 },
+      { name: "hatch_native_auth_device", value: "device-value-987654", expirationDate: 1900000000 },
+      { name: "theme", value: "" },
+    ];
+    await setVideoBlocked("region");
+    expect((await call("muse/accounts/[id]/cookies", "POST", { cookies: exported }, { id: "acc_1" })).status).toBe(200);
+    const patchCall = museCalls.find((c) => c.method === "PATCH")!;
+    expect(patchCall.url).toBe("/admin/accounts/acc_1");
+    expect(JSON.parse(patchCall.body)).toEqual({
+      cookies: { hatch_sess: "sess-value-123456", hatch_native_auth_device: "device-value-987654" },
+      cookie_expires: { hatch_sess: 1900000000, hatch_native_auth_device: 1900000000 },
+    });
+    expect(museCalls.at(-1)).toMatchObject({ method: "POST", url: "/admin/accounts/acc_1/renew" });
+    expect(await getVideoBlocked()).toBeNull();
+    expect((await call("muse/accounts/[id]/cookies", "POST", { cookies: "hatch_sess=x" }, { id: "acc_1" })).status).toBe(400);
+
+    const { pickMuseAccount, importMuseCookieFiles, getMuseCookieImport } = await import("@/server/services/admin-ops");
+    const c = { hatch_sess: "sess-value-123456", hatch_native_auth_device: "device-value-987654" };
+    const a1 = { id: "a1", cookies: { hatch_native_auth_device: "devi...7654" } };
+    const a2 = { id: "a2", cookies: { hatch_native_auth_device: "zzzz...zzzz" } };
+    expect(pickMuseAccount([a2, a1], c)).toBe(a1);
+    expect(pickMuseAccount([a2], c)).toBe(a2);
+    expect(pickMuseAccount([], c)).toBeNull();
+    expect(pickMuseAccount([a2, { id: "a3" }], c)).toBeUndefined();
+
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "aura-cookie-"));
+    process.env.MUSE_COOKIE_DIR = dir;
+    await redis.del("am:test:muse:cookieImport:seen", "am:test:muse:cookieImport:last");
+    try {
+      expect(await importMuseCookieFiles()).toBe(0);
+      await fs.writeFile(path.join(dir, "cookies-muse.ai-2026-12-06.json"), JSON.stringify(exported));
+      await fs.writeFile(path.join(dir, "other.json"), "{}");
+      museCalls.length = 0;
+      expect(await importMuseCookieFiles()).toBe(1);
+      // muse2api giả không có tài khoản → thêm tài khoản mới.
+      expect(museCalls.map((m) => `${m.method} ${m.url}`)).toEqual(["GET /admin/accounts", "POST /admin/accounts"]);
+      expect(await getMuseCookieImport()).toMatchObject({ file: "cookies-muse.ai-2026-12-06.json", ok: true });
+      expect(await importMuseCookieFiles()).toBe(0);
+    } finally {
+      delete process.env.MUSE_COOKIE_DIR;
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+    const status = await json(call("muse/status", "GET"));
+    expect(status.body.cookieImport).toMatchObject({ ok: true });
   });
 
   it("muse PATCH passes kinds through ([] = mọi loại), rejects unknown kind", async () => {

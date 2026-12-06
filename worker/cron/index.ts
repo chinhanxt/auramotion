@@ -1,5 +1,6 @@
 import { Queue, Worker } from "bullmq";
 import { redis } from "@/lib/redis";
+import { importMuseCookieFiles } from "@/server/services/admin-ops";
 import { cleanupExpiredResults, sweepStuckJobs } from "@/server/services/job";
 import { expireSubscriptions, runMonthlyGrants, sendRenewalReminders } from "@/server/services/plan";
 import { sweepStories } from "@/server/services/story";
@@ -15,6 +16,7 @@ const TASKS: Record<string, Task[]> = {
     { name: "sweepStories", run: sweepStories },
     { name: "runMonthlyGrants", run: runMonthlyGrants },
     { name: "expireSubscriptions", run: expireSubscriptions },
+    { name: "importMuseCookieFiles", run: importMuseCookieFiles },
   ],
   daily: [
     { name: "sendRenewalReminders", run: sendRenewalReminders },
@@ -34,14 +36,36 @@ async function runTasks(group: string): Promise<void> {
   }
 }
 
-export async function startCron(): Promise<{ close: () => Promise<void> }> {
-  const queue = new Queue(CRON_QUEUE, { connection: redis });
+// Lập lịch lại từ giờ hiện tại: lịch cũ có thể hẹn quá xa khi đồng hồ máy vừa nhảy lùi
+// (máy chạy cả Windows ghi RTC theo giờ địa phương → lúc bật máy nhanh 7 tiếng tới khi NTP đồng bộ).
+async function schedule(queue: Queue): Promise<void> {
+  await queue.removeJobScheduler("every-5-min");
+  await queue.removeJobScheduler("daily");
   await queue.upsertJobScheduler("every-5-min", { every: 5 * 60_000 }, { name: "every-5-min" });
   await queue.upsertJobScheduler("daily", { pattern: "0 3 * * *", tz: TZ }, { name: "daily" });
+}
+
+export async function startCron(): Promise<{ close: () => Promise<void> }> {
+  const queue = new Queue(CRON_QUEUE, { connection: redis });
+  await schedule(queue);
   const worker = new Worker(CRON_QUEUE, (job) => runTasks(job.name), { connection: redis, concurrency: 1 });
   worker.on("error", (err) => console.error("[cron] worker lỗi", err));
+  // Đồng hồ nhảy quá 1 phút so với thời gian trôi thật → lập lịch lại.
+  let wall = Date.now();
+  let mono = performance.now();
+  const clock = setInterval(() => {
+    const drift = Date.now() - wall - (performance.now() - mono);
+    wall = Date.now();
+    mono = performance.now();
+    if (Math.abs(drift) > 60_000) {
+      console.log(`[cron] đồng hồ nhảy ${Math.round(drift / 1000)}s, lập lịch lại`);
+      schedule(queue).catch((err) => console.error("[cron] lập lịch lại lỗi", err));
+    }
+  }, 30_000);
+  clock.unref();
   return {
     close: async () => {
+      clearInterval(clock);
       await worker.close();
       await queue.close();
     },

@@ -1,8 +1,12 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { AppError } from "@/lib/errors";
 import { ALL_QUEUE_NAMES, anyQueue, type AnyQueueName } from "@/lib/queue";
+import { redis } from "@/lib/redis";
 import { aiText, extractJson, getCooldowns, getGatewayHealth, getGatewaySetting, type GatewayDeps } from "@/server/ai/gateway";
 import { getAiRoles, saveAiRoles, type ChainStep } from "@/server/ai/roles";
 import { renderTemplate } from "@/server/ai/template";
@@ -312,20 +316,139 @@ export async function renewMuseAccount(id: string) {
   return res;
 }
 
+// ---------- Cookie Muse: cập nhật từng tài khoản + tự nạp từ thư mục tải về ----------
+
+const SESSION_COOKIES = ["hatch_sess", "hatch_native_auth_device"];
+type MuseCookies = { cookies: Record<string, string>; cookie_expires: Record<string, number> };
+
+// Cookie dán vào / xuất từ trình duyệt (danh sách EditThisCookie, dict, chuỗi "Cookie") → dict + hạn (giây epoch).
+export function normalizeMuseCookies(value: unknown): MuseCookies {
+  const parsed = cookies.parse(value);
+  const out: MuseCookies = { cookies: {}, cookie_expires: {} };
+  if (typeof parsed === "string") {
+    for (const part of parsed.replace(/^cookie:\s*/i, "").split(";")) {
+      const i = part.indexOf("=");
+      if (i > 0) out.cookies[part.slice(0, i).trim()] = part.slice(i + 1).trim();
+    }
+  } else if (Array.isArray(parsed)) {
+    for (const c of parsed) {
+      const name = typeof c.name === "string" ? c.name : "";
+      if (!name) continue;
+      out.cookies[name] = String(c.value ?? "");
+      const exp = Number(c.expirationDate ?? c.expires);
+      if (Number.isFinite(exp) && exp > 0) out.cookie_expires[name] = Math.floor(exp);
+    }
+  } else {
+    Object.assign(out.cookies, parsed);
+  }
+  for (const k of Object.keys(out.cookies)) if (!out.cookies[k]) delete out.cookies[k];
+  for (const k of Object.keys(out.cookie_expires)) if (!(k in out.cookies)) delete out.cookie_expires[k];
+  const missing = SESSION_COOKIES.filter((k) => !out.cookies[k]);
+  if (missing.length) throw new AppError("VALIDATION", `Thiếu cookie phiên: ${missing.join(", ")}`);
+  return out;
+}
+
+// Thay cookie của 1 tài khoản rồi làm mới phiên ngay để biết Muse có nhận không.
+export async function updateMuseCookies(id: string, input: unknown) {
+  const body = normalizeMuseCookies(z.object({ cookies }).parse(input).cookies);
+  const url = `/admin/accounts/${encodeURIComponent(accountId.parse(id))}`;
+  await muse("PATCH", url, body);
+  const renewed = await muse<{ ok?: boolean; error?: string }>("POST", `${url}/renew`);
+  if (renewed.ok === false && renewed.error) throw new AppError("VALIDATION", `Muse từ chối cookie: ${renewed.error}`.slice(0, 300));
+  await clearVideoBlocked();
+  return { updated: true, renewed: renewed.ok !== false };
+}
+
+type MuseAccountLite = { id: string; label?: string; cookies?: Record<string, string> };
+
+// muse2api che giá trị cookie khi liệt kê (4 ký tự đầu + "..." + 4 ký tự cuối).
+function maskCookie(v: string): string {
+  return v.length <= 8 ? "***" : `${v.slice(0, 4)}...${v.slice(-4)}`;
+}
+
+// Tài khoản nhận cookie: khớp cookie thiết bị / phiên; chưa có tài khoản → null (tạo mới); 1 tài khoản → nó; còn lại → undefined.
+export function pickMuseAccount(accounts: MuseAccountLite[], c: Record<string, string>): MuseAccountLite | null | undefined {
+  for (const name of SESSION_COOKIES) {
+    const hit = accounts.find((a) => c[name] && a.cookies?.[name] === maskCookie(c[name]));
+    if (hit) return hit;
+  }
+  if (accounts.length === 0) return null;
+  return accounts.length === 1 ? accounts[0] : undefined;
+}
+
+export type MuseCookieImport = { at: string; file: string; account: string | null; ok: boolean; message: string };
+const COOKIE_FILE = /^cookies-muse\.ai.*\.json$/i;
+
+function cookieImportKey(name: string): string {
+  return `${process.env.NODE_ENV === "test" ? "am:test:" : "am:"}muse:cookieImport:${name}`;
+}
+
+export function museCookieDir(): string {
+  return process.env.MUSE_COOKIE_DIR || path.join(os.homedir(), "Downloads");
+}
+
+export async function getMuseCookieImport(): Promise<MuseCookieImport | null> {
+  const raw = await redis.get(cookieImportKey("last")).catch(() => null);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as MuseCookieImport;
+  } catch {
+    return null;
+  }
+}
+
+// Cron: file cookies-muse.ai-*.json mới nhất trong thư mục tải về (chưa nạp) → nạp vào tài khoản khớp.
+export async function importMuseCookieFiles(): Promise<number> {
+  const dir = museCookieDir();
+  const names = await fs.readdir(dir).catch(() => [] as string[]);
+  const files = await Promise.all(
+    names.filter((n) => COOKIE_FILE.test(n)).map(async (n) => ({ n, m: (await fs.stat(path.join(dir, n)).catch(() => null))?.mtimeMs ?? 0 })),
+  );
+  const newest = files.sort((a, b) => b.m - a.m)[0];
+  if (!newest || !newest.m) return 0;
+  const stamp = `${newest.n}:${Math.round(newest.m)}`;
+  if ((await redis.get(cookieImportKey("seen")).catch(() => null)) === stamp) return 0;
+  await redis.set(cookieImportKey("seen"), stamp);
+
+  const result: MuseCookieImport = { at: new Date().toISOString(), file: newest.n, account: null, ok: false, message: "" };
+  try {
+    const raw = JSON.parse(await fs.readFile(path.join(dir, newest.n), "utf8")) as unknown;
+    const { cookies: c } = normalizeMuseCookies(raw);
+    const list = (await muse<{ data?: MuseAccountLite[] }>("GET", "/admin/accounts")).data ?? [];
+    const target = pickMuseAccount(list, c);
+    if (target === undefined) throw new AppError("VALIDATION", "Có nhiều tài khoản và không khớp cookie thiết bị: nạp tay ở nút Cập nhật cookie");
+    if (target === null) {
+      await importMuseAccounts({ label: "Muse", cookies: raw });
+      result.message = "Đã thêm tài khoản mới";
+    } else {
+      await updateMuseCookies(target.id, { cookies: raw });
+      result.account = target.label || target.id;
+      result.message = "Đã nạp cookie và làm mới phiên";
+    }
+    result.ok = true;
+  } catch (err) {
+    result.message = (err instanceof Error ? err.message : String(err)).slice(0, 300);
+  }
+  await redis.set(cookieImportKey("last"), JSON.stringify(result));
+  console.log(`[muse] tự nạp ${newest.n}: ${result.message}`);
+  return 1;
+}
+
 export function museAccountQuota(id: string, refresh: boolean) {
   return muse("GET", `/admin/accounts/${encodeURIComponent(accountId.parse(id))}/quota${refresh ? "?refresh=true" : ""}`);
 }
 
 export async function getMuseStatus() {
-  const [status, ready, tasks, videoBlocked, slots] = await Promise.all([
+  const [status, ready, tasks, videoBlocked, slots, cookieImport] = await Promise.all([
     muse<Record<string, unknown>>("GET", "/admin/status").catch((err: Error) => ({ error: err.message })),
     muse<Record<string, unknown>>("GET", "/readyz").catch((err: Error) => ({ ready: false, error: err.message })),
     muse<{ data?: { status?: string }[] }>("GET", "/admin/tasks?limit=100").catch(() => ({ data: [] })),
     getVideoBlocked(),
     getScheduler().counts(),
+    getMuseCookieImport(),
   ]);
   const active = (tasks.data ?? []).filter((t) => t.status === "queued" || t.status === "running");
-  return { status, ready, tasks: active, videoBlocked, slots };
+  return { status, ready, tasks: active, videoBlocked, slots, cookieImport };
 }
 
 export async function clearMuseVideoBlock() {

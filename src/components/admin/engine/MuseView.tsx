@@ -43,16 +43,29 @@ type Status = {
   tasks: Task[];
   videoBlocked: { at: string; message: string } | null;
   slots: Record<SlotType, number>;
+  cookieImport: { at: string; file: string; account: string | null; ok: boolean; message: string } | null;
 };
 
 const KINDS: SlotType[] = ["image", "video", "chat"];
 const SESSION_COOKIES = ["hatch_sess", "hatch_native_auth_device"];
+// Báo trước khi phiên Muse hết hạn (hatch_sess sống 30 ngày từ lúc đăng nhập, không gia hạn được).
+const WARN_DAYS = 5;
 
 // Hạn phiên = cookie phiên hết hạn sớm nhất (giây epoch).
 function sessionExpiry(a: Account): number | null {
   const exp = a.cookie_expires ?? {};
   const vals = SESSION_COOKIES.map((k) => exp[k]).filter((v): v is number => typeof v === "number" && v > 0);
   return vals.length ? Math.min(...vals) * 1000 : null;
+}
+
+// Tài khoản cần cookie mới: hỏng phiên, hết hạn, hoặc còn dưới WARN_DAYS ngày.
+function cookieAlert(a: Account): string | null {
+  if (!a.enabled) return null;
+  if (a.status === "invalid") return "hỏng phiên";
+  const exp = sessionExpiry(a);
+  if (!exp) return null;
+  if (exp < Date.now()) return "phiên đã hết hạn";
+  return exp - Date.now() < WARN_DAYS * 86_400_000 ? `phiên hết hạn ${timeAgo(exp)}` : null;
 }
 
 function statusTone(a: Account): { tone: "ok" | "warn" | "danger" | "neutral"; label: string } {
@@ -164,7 +177,8 @@ function KindToggles({ account, onChange, busy }: { account: Account; onChange: 
 
 // ───────── Nhập cookie ─────────
 
-function ImportModal({ open, onClose, onDone }: { open: boolean; onClose: () => void; onDone: () => void }) {
+// account có giá trị: cập nhật cookie cho tài khoản đó (giữ id, tên, loại việc) thay vì thêm tài khoản mới.
+function ImportModal({ open, account, onClose, onDone }: { open: boolean; account?: Account | null; onClose: () => void; onDone: () => void }) {
   const [label, setLabel] = useState("");
   const [raw, setRaw] = useState("");
   const { run, isBusy } = useAction();
@@ -180,8 +194,11 @@ function ImportModal({ open, onClose, onDone }: { open: boolean; onClose: () => 
     if (!parsed.kind) return;
     const res = await run(
       "import",
-      () => api<{ account?: Account; missing_cookies?: string[] }>("/api/admin/muse/accounts", jsonInit("POST", { label: label.trim(), cookies: parsed.value })),
-      { loading: "Đang nhập cookie…", success: "Đã thêm tài khoản" },
+      () =>
+        account
+          ? api<{ missing_cookies?: string[] }>(`/api/admin/muse/accounts/${encodeURIComponent(account.id)}/cookies`, jsonInit("POST", { cookies: parsed.value }))
+          : api<{ account?: Account; missing_cookies?: string[] }>("/api/admin/muse/accounts", jsonInit("POST", { label: label.trim(), cookies: parsed.value })),
+      account ? { loading: "Đang cập nhật cookie…", success: "Đã cập nhật cookie, phiên hoạt động" } : { loading: "Đang nhập cookie…", success: "Đã thêm tài khoản" },
     );
     if (!res) return;
     if (res.missing_cookies?.length) setTimeout(() => alertMissing(res.missing_cookies!), 0);
@@ -197,7 +214,7 @@ function ImportModal({ open, onClose, onDone }: { open: boolean; onClose: () => 
     <Modal
       open={open}
       onClose={onClose}
-      title="Nhập cookie Muse"
+      title={account ? `Cập nhật cookie · ${account.label || account.id}` : "Nhập cookie Muse"}
       size="lg"
       footer={
         <div className="flex items-center justify-between gap-2">
@@ -207,16 +224,18 @@ function ImportModal({ open, onClose, onDone }: { open: boolean; onClose: () => 
               Hủy
             </Button>
             <Button variant="primary" size="sm" icon="upload" disabled={!parsed.kind} loading={isBusy("import")} onClick={() => void submit()}>
-              Nhập
+              {account ? "Cập nhật" : "Nhập"}
             </Button>
           </div>
         </div>
       }
     >
       <div className="space-y-4">
-        <FieldRow label="Tên">
-          <TextInput value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Muse ảnh 2" data-autofocus />
-        </FieldRow>
+        {!account && (
+          <FieldRow label="Tên">
+            <TextInput value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Muse ảnh 2" data-autofocus />
+          </FieldRow>
+        )}
         <FieldRow label="Cookie" hint="EditThisCookie → Export, hoặc header Cookie từ DevTools.">
           <CodeArea rows={10} value={raw} onChange={(e) => setRaw(e.target.value)} placeholder={'[{"name":"hatch_sess","value":"…"}]  hoặc  hatch_sess=…; hatch_native_auth_device=…'} />
         </FieldRow>
@@ -271,6 +290,7 @@ export function MuseView({ slots }: { slots: MuseSlots }) {
   const status = usePoll<Status>("/api/admin/muse/status", 5000);
   const { run, isBusy } = useAction();
   const [importing, setImporting] = useState(false);
+  const [updating, setUpdating] = useState<Account | null>(null);
   const [rename, setRename] = useState<Account | null>(null);
   const [newLabel, setNewLabel] = useState("");
   const [confirm, setConfirm] = useState<{ kind: "renew" | "delete"; account: Account } | null>(null);
@@ -405,6 +425,9 @@ export function MuseView({ slots }: { slots: MuseSlots }) {
               >
                 Đổi tên
               </MenuItem>
+              <MenuItem icon={<Icon name="upload" size={16} />} onClick={() => setUpdating(a)}>
+                Cập nhật cookie
+              </MenuItem>
               <MenuItem icon={<Icon name="refresh" size={16} />} onClick={() => setConfirm({ kind: "renew", account: a })}>
                 Làm mới phiên
               </MenuItem>
@@ -451,6 +474,30 @@ export function MuseView({ slots }: { slots: MuseSlots }) {
           </>
         }
       />
+
+      {rows.filter((a) => cookieAlert(a)).map((a) => (
+        <Notice key={`ck:${a.id}`} tone={a.status === "invalid" || (sessionExpiry(a) ?? Infinity) < Date.now() ? "danger" : "warn"} icon="alert" className="items-center">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span>
+              <b className="font-semibold">Muse · {a.label || a.id}: {cookieAlert(a)}</b>
+              <span className="block text-xs text-muted">
+                Đăng nhập muse.ai, xuất cookie vào thư mục Tải về (tên <Mono>cookies-muse.ai-*.json</Mono>) để tự nạp trong 5 phút, hoặc bấm Cập nhật cookie.
+              </span>
+            </span>
+            <Button size="sm" variant="outline" icon="upload" onClick={() => setUpdating(a)}>
+              Cập nhật cookie
+            </Button>
+          </div>
+        </Notice>
+      ))}
+
+      {s?.cookieImport && Date.now() - new Date(s.cookieImport.at).getTime() < 86_400_000 && (
+        <Notice tone={s.cookieImport.ok ? "info" : "danger"} icon={s.cookieImport.ok ? "check" : "alert"}>
+          <b className="font-semibold">Tự nạp cookie</b> · {timeAgo(s.cookieImport.at)} · <Mono>{s.cookieImport.file}</Mono>
+          {s.cookieImport.account ? ` → ${s.cookieImport.account}` : ""}
+          <span className="block text-xs text-muted">{s.cookieImport.message}</span>
+        </Notice>
+      )}
 
       {s?.videoBlocked && (
         <Notice tone="danger" icon="alert" className="items-center">
@@ -547,6 +594,15 @@ export function MuseView({ slots }: { slots: MuseSlots }) {
       </div>
 
       <ImportModal open={importing} onClose={() => setImporting(false)} onDone={() => void accounts.refresh()} />
+      <ImportModal
+        open={Boolean(updating)}
+        account={updating}
+        onClose={() => setUpdating(null)}
+        onDone={() => {
+          void accounts.refresh();
+          void status.refresh();
+        }}
+      />
 
       <Modal
         open={Boolean(rename)}
