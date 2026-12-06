@@ -11,6 +11,7 @@ export const KNOWN_MODEL_IDS: readonly string[] = [
   "gemini-3.8-flash",
   "gemini-3.8-pro",
   "gemini-4-argon",
+  "gemini-4-hydrogen",
   "claude-sonnet-5-5",
   "claude-opus-5-5",
   "gpt-oss-120b",

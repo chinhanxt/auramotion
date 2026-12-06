@@ -23,15 +23,10 @@ import { traceOf } from "@/server/services/trace";
 
 // Model agy luôn hiện trong danh sách (ACP chưa chạy / kho tạm thiếu biến thể).
 export const KNOWN_AGY_MODELS = [
-  "gemini-3.8-flash-low",
-  "gemini-3.8-flash-medium",
-  "gemini-3.8-flash-high",
-  "claude-sonnet-5-5-low",
-  "claude-sonnet-5-5-medium",
-  "claude-sonnet-5-5-high",
-  "claude-opus-5-5-low",
-  "claude-opus-5-5-medium",
-  "claude-opus-5-5-high",
+  "gemini-4-hydrogen-low",
+  "gemini-4-hydrogen-medium",
+  "gemini-4-hydrogen-high",
+  "gemini-4-hydrogen-xhigh",
 ];
 
 export function mergeAgyModels(live: { id: string; name: string }[]): { id: string; name: string; live: boolean }[] {

@@ -32,9 +32,9 @@ describe("ai_roles + race", () => {
     await db.$disconnect();
   });
 
-  it("defaults: writer agy gemini-3.8-flash-low → codex gpt-6-luna low → muse", () => {
+  it("defaults: writer agy gemini-4-hydrogen-low → codex gpt-6-luna low → muse", () => {
     expect(roles.writer).toEqual({
-      chain: [{ provider: "agy", model: "gemini-3.8-flash-low" }, { provider: "codex", model: "gpt-6-luna", effort: "low" }, { provider: "muse" }],
+      chain: [{ provider: "agy", model: "gemini-4-hydrogen-low" }, { provider: "codex", model: "gpt-6-luna", effort: "low" }, { provider: "muse" }],
       strategy: "fallback",
       timeoutSec: 60,
     });

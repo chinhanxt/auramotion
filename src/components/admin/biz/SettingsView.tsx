@@ -64,7 +64,7 @@ function PromptWriter({ initial }: { initial: { provider: "agy" | "codex"; model
           ]}
         />
         <FieldRow label="Model" hint={draft.provider === "agy" ? "Bắt buộc với Google" : "Trống = mặc định"}>
-          <TextInput value={draft.model} placeholder="claude-sonnet-5-5-low" onChange={(e) => set("model", e.target.value)} />
+          <TextInput value={draft.model} placeholder="gemini-4-hydrogen-low" onChange={(e) => set("model", e.target.value)} />
         </FieldRow>
         <SaveBar dirty={dirty} busy={isBusy("pw")} onSave={save} onReset={reset} />
       </div>

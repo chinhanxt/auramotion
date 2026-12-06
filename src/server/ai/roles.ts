@@ -7,9 +7,9 @@ import { getSetting, setSetting } from "@/server/services/settings";
 export const AI_PROVIDERS = ["agy", "codex", "muse"] as const;
 export type AiProvider = (typeof AI_PROVIDERS)[number];
 
-export const DEFAULT_AGY_MODEL = "gemini-3.8-flash-low";
+export const DEFAULT_AGY_MODEL = "gemini-4-hydrogen-low";
 // Model agy của setting cũ (`ai_gateway` không ghi agyModel).
-export const LEGACY_AGY_MODEL = "claude-sonnet-5-5-low";
+export const LEGACY_AGY_MODEL = "gemini-4-hydrogen-low";
 // Tên profile codex tạo từ web (data/codex/<name>).
 export const CODEX_PROFILE_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 // Tên profile đọc được (gồm thư mục có sẵn trong ~/.codex_profiles, có thể có dấu cách: "acc 6").

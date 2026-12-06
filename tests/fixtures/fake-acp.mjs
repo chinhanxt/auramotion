@@ -5,7 +5,7 @@
 import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
-const MODELS = (process.env.FAKE_MODELS ?? "gemini-3.8-flash-low,claude-sonnet-5-5-low").split(",").map((id) => ({ modelId: id, name: id }));
+const MODELS = (process.env.FAKE_MODELS ?? "gemini-4-hydrogen-low,gemini-4-hydrogen-high").split(",").map((id) => ({ modelId: id, name: id }));
 const sessions = new Map();
 let n = 0;
 const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\n");

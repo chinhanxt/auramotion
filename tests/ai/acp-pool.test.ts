@@ -34,7 +34,7 @@ describe("agy ACP pool", () => {
     process.env.AGY_TRANSPORT = "acp";
     process.env.FAKE_ACP_LOG = path.join(dir, "acp.log");
     process.env.FAKE_LOG = path.join(dir, "cli.log");
-    await clearCooldown("agy:gemini-3.8-flash-low");
+    await clearCooldown("agy:gemini-4-hydrogen-low");
   });
 
   afterEach(() => {
@@ -47,7 +47,7 @@ describe("agy ACP pool", () => {
       if (saved[k] === undefined) delete process.env[k];
       else process.env[k] = saved[k];
     }
-    await clearCooldown("agy:gemini-3.8-flash-low");
+    await clearCooldown("agy:gemini-4-hydrogen-low");
     await redis.del("am:test:ai:health:agy");
     await rm(dir, { recursive: true, force: true });
     await redis.quit();
@@ -56,43 +56,43 @@ describe("agy ACP pool", () => {
 
   it("starts lazily, sets model per session, returns text + breakdown, copies token 600", async () => {
     await restartAcp();
-    const r = await acpText({ text: "xin chào", model: "claude-sonnet-5-5-low", timeoutMs: 10_000 });
-    expect(r.model).toBe("claude-sonnet-5-5-low");
-    expect(JSON.parse(r.text)).toEqual({ prompt: "acp:claude-sonnet-5-5-low:8" });
+    const r = await acpText({ text: "xin chào", model: "gemini-4-hydrogen-high", timeoutMs: 10_000 });
+    expect(r.model).toBe("gemini-4-hydrogen-high");
+    expect(JSON.parse(r.text)).toEqual({ prompt: "acp:gemini-4-hydrogen-high:8" });
     expect(r.breakdown.startMs).toBeGreaterThanOrEqual(0);
     expect(r.breakdown.sessionMs).toBeGreaterThanOrEqual(0);
     expect(r.breakdown.modelMs).toBeGreaterThanOrEqual(0);
     const log = await readLog(process.env.FAKE_ACP_LOG!);
     expect(log).toMatch(/start args=acp --include-default-customizations=false --disable-telemetry --sandbox --gemini_dir \S+gemini-0 cloud=\n/);
-    expect(log).toContain("session/set_model claude-sonnet-5-5-low");
+    expect(log).toContain("session/set_model gemini-4-hydrogen-high");
     expect(log).toContain("session/close");
     const token = await stat(path.join(process.env.AGY_ACP_DIR!, "gemini-0", "antigravity-cli", "antigravity-oauth-token"));
     expect(token.mode & 0o777).toBe(0o600);
     expect(acpStatus()).toMatchObject({ alive: true, processes: 1 });
-    expect(acpModels().map((m) => m.id)).toEqual(["gemini-3.8-flash-low", "claude-sonnet-5-5-low"]);
+    expect(acpModels().map((m) => m.id)).toEqual(["gemini-4-hydrogen-low", "gemini-4-hydrogen-high"]);
 
     // Lần 2 dùng lại tiến trình (không start lại).
-    const again = await acpText({ text: "a", model: "gemini-3.8-flash-low", timeoutMs: 10_000 });
-    expect(again.model).toBe("gemini-3.8-flash-low");
+    const again = await acpText({ text: "a", model: "gemini-4-hydrogen-low", timeoutMs: 10_000 });
+    expect(again.model).toBe("gemini-4-hydrogen-low");
     expect((await readLog(process.env.FAKE_ACP_LOG!)).match(/^start /gm)).toHaveLength(1);
   });
 
   it("unknown model falls back to the next model in the list", async () => {
-    const r = await acpText({ text: "a", model: "no-such-model", fallbackModels: ["gemini-3.8-flash-low"], timeoutMs: 10_000 });
-    expect(r.model).toBe("gemini-3.8-flash-low");
+    const r = await acpText({ text: "a", model: "no-such-model", fallbackModels: ["gemini-4-hydrogen-low"], timeoutMs: 10_000 });
+    expect(r.model).toBe("gemini-4-hydrogen-low");
   });
 
   it("abort cancels the running prompt", async () => {
     const ac = new AbortController();
-    const p = acpText({ text: "[[sleep:5000]]", model: "gemini-3.8-flash-low", timeoutMs: 10_000, signal: ac.signal });
+    const p = acpText({ text: "[[sleep:5000]]", model: "gemini-4-hydrogen-low", timeoutMs: 10_000, signal: ac.signal });
     setTimeout(() => ac.abort(), 100);
     await expect(p).rejects.toMatchObject({ code: "CANCELED" });
     expect((await readLog(process.env.FAKE_ACP_LOG!))).toContain("session/cancel");
   });
 
   it("gateway agy runner uses ACP; quota → agy switch once, retry, then next provider", async () => {
-    const ok = await aiText({ prompt: "viết", json: true }, { roles, role: { chain: [{ provider: "agy", model: "claude-sonnet-5-5-low" }] }, agySwitch: async () => true });
-    expect(ok).toMatchObject({ provider: "agy", model: "claude-sonnet-5-5-low", data: { prompt: expect.stringContaining("acp:claude-sonnet-5-5-low") } });
+    const ok = await aiText({ prompt: "viết", json: true }, { roles, role: { chain: [{ provider: "agy", model: "gemini-4-hydrogen-high" }] }, agySwitch: async () => true });
+    expect(ok).toMatchObject({ provider: "agy", model: "gemini-4-hydrogen-high", data: { prompt: expect.stringContaining("acp:gemini-4-hydrogen-high") } });
     expect(ok.breakdown?.sessionMs).toBeGreaterThanOrEqual(0);
 
     const agySwitch = vi.fn(async () => true);
@@ -109,21 +109,21 @@ describe("agy ACP pool", () => {
  
     // Chỉ đúng agy + model đó tạm nghỉ, tối đa 30 phút; model khác của agy vẫn chạy ngay.
     const cd = await getCooldowns();
-    expect(cd["agy:gemini-3.8-flash-low"]).toBeGreaterThan(0);
-    expect(cd["agy:gemini-3.8-flash-low"]).toBeLessThanOrEqual(1800);
-    expect(cd["agy:claude-sonnet-5-5-low"]).toBeUndefined();
+    expect(cd["agy:gemini-4-hydrogen-low"]).toBeGreaterThan(0);
+    expect(cd["agy:gemini-4-hydrogen-low"]).toBeLessThanOrEqual(1800);
+    expect(cd["agy:gemini-4-hydrogen-high"]).toBeUndefined();
 
     // Mắt xích đang nghỉ được thử nền bằng 1 câu ngắn; thử được thì bỏ nghỉ.
     const res2 = await aiText(
       { prompt: "viết", json: true },
-      { roles, role: { chain: [{ provider: "agy", model: "claude-sonnet-5-5-low" }, { provider: "agy", model: "gemini-3.8-flash-low" }] }, agySwitch },
+      { roles, role: { chain: [{ provider: "agy", model: "gemini-4-hydrogen-high" }, { provider: "agy", model: "gemini-4-hydrogen-low" }] }, agySwitch },
     );
-    expect(res2.model).toBe("claude-sonnet-5-5-low");
-    await vi.waitFor(async () => expect((await getCooldowns())["agy:gemini-3.8-flash-low"]).toBeUndefined(), { timeout: 5000 });
+    expect(res2.model).toBe("gemini-4-hydrogen-high");
+    await vi.waitFor(async () => expect((await getCooldowns())["agy:gemini-4-hydrogen-low"]).toBeUndefined(), { timeout: 5000 });
   });
 
   it("proxy enabled: retry once after rotation, no switch, no cooldown", async () => {
-    await clearCooldown("agy:gemini-3.8-flash-low");
+    await clearCooldown("agy:gemini-4-hydrogen-low");
     const agySwitch = vi.fn(async () => true);
     const withProxy = aiRolesSchema.parse({ agy: { transport: "acp", proxy: true } });
     const res = await aiText(
@@ -133,7 +133,7 @@ describe("agy ACP pool", () => {
     expect(res.provider).toBe("codex");
     expect(agySwitch).not.toHaveBeenCalled();
     // Proxy xoay tài khoản: chạy lại 1 lần, không tạm nghỉ agy.
-    expect((await getCooldowns())["agy:gemini-3.8-flash-low"]).toBeUndefined();
+    expect((await getCooldowns())["agy:gemini-4-hydrogen-low"]).toBeUndefined();
   });
 
   it("ACP start failure falls back to the agy CLI", async () => {
@@ -141,7 +141,7 @@ describe("agy ACP pool", () => {
     process.env.AGY_BIN = FAKE_AGY; // `agy acp` giả thoát ngay → ACP không khởi động được
     try {
       await restartAcp();
-      const res = await aiText({ prompt: "viết", json: true }, { roles, role: { chain: [{ provider: "agy", model: "gemini-3.8-flash-low" }] }, agySwitch: async () => false });
+      const res = await aiText({ prompt: "viết", json: true }, { roles, role: { chain: [{ provider: "agy", model: "gemini-4-hydrogen-low" }] }, agySwitch: async () => false });
       expect(res).toMatchObject({ provider: "agy", data: { prompt: "fake prompt" } });
       expect(await readLog(process.env.FAKE_LOG!)).toContain("agent=writer");
       expect(acpStatus().lastError).toBeTruthy();
@@ -161,7 +161,7 @@ describe("agy ACP pool", () => {
     });
     await pool.start();
     expect(pool.stats()).toMatchObject({ size: 2, alive: 2 });
-    const lease = await pool.lease(undefined, "gemini-3.8-flash-low");
+    const lease = await pool.lease(undefined, "gemini-4-hydrogen-low");
     await expect(lease.agent.prompt(lease.sessionId, [{ type: "text", text: "[[crash]]" }], undefined, 5000)).rejects.toThrow();
     lease.release();
     await vi.waitFor(() => expect(pool.stats().alive).toBe(2), { timeout: 5000 });

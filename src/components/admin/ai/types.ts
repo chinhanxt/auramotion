@@ -53,11 +53,11 @@ export type TestResult = {
 
 export const DEFAULT_ROLES: AiRoles = {
   writer: {
-    chain: [{ provider: "agy", model: "gemini-3.8-flash-low" }, { provider: "codex", model: "gpt-6-luna", effort: "low" }, { provider: "muse" }],
+    chain: [{ provider: "agy", model: "gemini-4-hydrogen-low" }, { provider: "codex", model: "gpt-6-luna", effort: "low" }, { provider: "muse" }],
     strategy: "fallback",
     timeoutSec: 60,
   },
-  story: { chain: [{ provider: "muse" }, { provider: "agy", model: "claude-sonnet-5-5-low" }] },
+  story: { chain: [{ provider: "muse" }, { provider: "agy", model: "gemini-4-hydrogen-low" }] },
   prewrite: true,
   cacheHours: 72,
   agy: { transport: "acp", proxy: false },
