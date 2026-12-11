@@ -18,6 +18,7 @@ import { AiWriteControl, AspectMenu, AutoTextarea, GenerateButton, RATIO_LABEL, 
 import { ModelList, ModelPicker } from "./ModelPicker";
 import { describeError, toApiError, useErrorToast } from "./errors";
 import { GenerationFeed, JustifiedSkeleton } from "./GenerationFeed";
+import { KeyframePicker, type KeyframeSet } from "./KeyframePicker";
 import { PresetCover, PresetGallery } from "./PresetGallery";
 import { RefSlot } from "./RefSlot";
 import { usePrewrite } from "./usePrewrite";
@@ -69,6 +70,33 @@ function readModel(kind: Kind): string {
 function saveModel(kind: Kind, id: string) {
   try {
     localStorage.setItem(modelKey(kind), id);
+  } catch {
+    // trình duyệt chặn storage
+  }
+}
+
+// Video: tạo 3 ảnh trước để chọn khung đầu (nhớ bật/tắt; ô chọn đang mở giữ qua lần tải lại trang).
+const PICK_FIRST_KEY = "am:pick-first";
+const PICK_KEY = "am:pick:video";
+function readPickFirst(): boolean {
+  try {
+    return localStorage.getItem(PICK_FIRST_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+function readPick(): KeyframeSet | null {
+  try {
+    const v = JSON.parse(sessionStorage.getItem(PICK_KEY) ?? "null") as KeyframeSet | null;
+    return v && Array.isArray(v.jobs) && v.jobs.length > 0 ? v : null;
+  } catch {
+    return null;
+  }
+}
+function savePick(pick: KeyframeSet | null) {
+  try {
+    if (pick) sessionStorage.setItem(PICK_KEY, JSON.stringify(pick));
+    else sessionStorage.removeItem(PICK_KEY);
   } catch {
     // trình duyệt chặn storage
   }
@@ -133,6 +161,43 @@ export function Workspace({ kind, fromJobId, initialPrompt, initialFrame }: { ki
   const [aiWriting, setAiWriting] = useState(false);
   const [gallery, setGallery] = useState(false);
   const [settings, setSettings] = useState(false);
+  const [pickFirst, setPickFirst] = useState(false);
+  const [keyframes, setPickState] = useState<KeyframeSet | null>(null);
+  const [picking, setPicking] = useState(false);
+  const [choosing, setChoosing] = useState(false);
+
+  const pickQuote = kind === "video" && pickFirst && !inputUrl;
+  const setPick = useCallback((next: KeyframeSet | null) => {
+    setPickState(next);
+    savePick(next);
+  }, []);
+
+  useEffect(() => {
+    if (kind !== "video") return;
+    setPickFirst(readPickFirst());
+    const saved = readPick();
+    if (!saved) return;
+    setPickState(saved);
+    // Cập nhật trạng thái 3 ảnh sau khi tải lại trang.
+    api<{ items: JobItem[] }>(`/api/jobs?ids=${saved.jobs.map((j) => j.id).join(",")}`)
+      .then(({ items }) => {
+        const map = new Map(items.map((j) => [j.id, j]));
+        const jobs = saved.jobs.map((j) => map.get(j.id)).filter((j): j is JobItem => Boolean(j));
+        setPick(jobs.length > 0 ? { ...saved, jobs } : null);
+      })
+      .catch(() => {});
+  }, [kind, setPick]);
+
+  function onTogglePickFirst() {
+    const next = !pickFirst;
+    setPickFirst(next);
+    try {
+      localStorage.setItem(PICK_FIRST_KEY, next ? "1" : "0");
+    } catch {
+      // trình duyệt chặn storage
+    }
+    toast.info(next ? "Bật: tạo 3 ảnh để chọn khung đầu trước khi ra video" : "Tắt: tạo video ngay");
+  }
 
   const model = useMemo(() => catalog?.models.find((m) => m.id === modelId), [catalog, modelId]);
   const maxDuration = catalog?.plan.maxDurationSec ?? 5;
@@ -216,7 +281,14 @@ export function Workspace({ kind, fromJobId, initialPrompt, initialFrame }: { ki
         // Giá không phụ thuộc prompt; gửi prompt tạm khi ô còn trống.
         const params =
           kind === "image" ? { kind, modelId, prompt: "-", aspectRatio, imageCount } : { kind, modelId, prompt: "-", aspectRatio, durationSec };
-        const res = await postJson<{ cost: number }>("/api/jobs/quote", params, controller.signal);
+        // Chế độ 3 ảnh trước: giá hiện trên nút là giá 3 ảnh (video tính khi chọn ảnh).
+        const res = pickQuote
+          ? await postJson<{ cost: number }>(
+              "/api/jobs/keyframes/quote",
+              { aspectRatio, ...(readModel("image") ? { imageModelId: readModel("image") } : {}) },
+              controller.signal,
+            )
+          : await postJson<{ cost: number }>("/api/jobs/quote", params, controller.signal);
         setCost(res.cost);
       } catch (err) {
         if ((err as Error).name !== "AbortError") setQuoteError(toApiError(err));
@@ -228,7 +300,7 @@ export function Workspace({ kind, fromJobId, initialPrompt, initialFrame }: { ki
       clearTimeout(timer);
       controller.abort();
     };
-  }, [kind, modelId, aspectRatio, imageCount, durationSec]);
+  }, [kind, modelId, aspectRatio, imageCount, durationSec, pickQuote]);
 
   // Ô trống lại sau khi tạm tắt (Viết vào ô / tạo lại job thủ công) → trở về chế độ đã nhớ.
   useEffect(() => {
@@ -278,10 +350,53 @@ export function Workspace({ kind, fromJobId, initialPrompt, initialFrame }: { ki
     }
   }
 
+  // 3 ảnh khởi đầu (video): dùng model ảnh đã nhớ ở trang Ảnh, không có thì backend tự chọn.
+  async function requestKeyframes(raw: string) {
+    if (!model) return;
+    setPicking(true);
+    try {
+      const res = await postJson<{ group: string; jobs: JobItem[] }>("/api/jobs/keyframes", {
+        prompt: raw,
+        aspectRatio,
+        ...(readModel("image") ? { imageModelId: readModel("image") } : {}),
+        ...(autoWrite ? { autoWrite: true } : {}),
+        video: { modelId, durationSec },
+      });
+      setPick({ group: res.group, prompt: raw, aspectRatio, jobs: res.jobs.map((j) => ({ ...j, resultUrls: j.resultUrls ?? [] })) });
+      refreshCredit();
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } catch (err) {
+      showError(err);
+    } finally {
+      setPicking(false);
+    }
+  }
+
+  async function chooseKeyframe(url: string) {
+    if (!keyframes || choosing) return;
+    setChoosing(true);
+    try {
+      await createJob(keyframes.prompt, url);
+      setPick(null);
+    } finally {
+      setChoosing(false);
+    }
+  }
+
   async function submit() {
-    if (!model || !prompt.trim() || submitting || videoBlocked) return;
-    setSubmitting(true);
+    if (!model || !prompt.trim() || submitting || picking || videoBlocked) return;
     const raw = prompt.trim();
+    if (kind === "video" && pickFirst && !inputUrl) return requestKeyframes(raw);
+    setSubmitting(true);
+    try {
+      await createJob(raw, inputUrl);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function createJob(raw: string, ref: string | null) {
+    if (!model) return;
     const skill = autoWrite ? skills.find((s) => s.id === skillId) : undefined;
     try {
       const job = await postJson<JobItem>("/api/jobs", {
@@ -291,7 +406,7 @@ export function Workspace({ kind, fromJobId, initialPrompt, initialFrame }: { ki
         aspectRatio,
         ...(kind === "image" ? { imageCount } : { durationSec }),
         ...(presetId ? { presetId } : {}),
-        ...(inputUrl ? { inputUrl } : {}),
+        ...(ref ? { inputUrl: ref } : {}),
         ...(autoWrite ? { autoWrite: true, ...(skill ? { skillId: skill.id } : {}) } : {}),
       });
       const params: Record<string, unknown> = { ...(job.params ?? { aspectRatio, imageCount, durationSec }) };
@@ -306,8 +421,6 @@ export function Workspace({ kind, fromJobId, initialPrompt, initialFrame }: { ki
       window.scrollTo({ top: 0, behavior: "smooth" });
     } catch (err) {
       showError(err, model.minPlanRank);
-    } finally {
-      setSubmitting(false);
     }
   }
 
@@ -369,6 +482,17 @@ export function Workspace({ kind, fromJobId, initialPrompt, initialFrame }: { ki
             Thư viện <Icon name="arrowRight" size={15} />
           </Link>
         </div>
+        {keyframes && (
+          <KeyframePicker
+            pick={keyframes}
+            onChange={setPick}
+            onChoose={chooseKeyframe}
+            onRetry={(p) => requestKeyframes(p)}
+            onClose={() => setPick(null)}
+            choosing={choosing}
+            retrying={picking}
+          />
+        )}
         {loadError ? (
           <Notice tone="danger">{loadError}</Notice>
         ) : (
@@ -469,6 +593,17 @@ export function Workspace({ kind, fromJobId, initialPrompt, initialFrame }: { ki
                 </div>
                 <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
                   {presetButton}
+                  {kind === "video" && (
+                    <ToolButton
+                      onClick={onTogglePickFirst}
+                      active={pickFirst && !inputUrl}
+                      tip={inputUrl ? "Đã có khung đầu — bỏ ảnh để dùng 3 ảnh trước" : "Tạo 3 ảnh để chọn khung đầu trước khi ra video"}
+                      aria-pressed={pickFirst}
+                    >
+                      <Icon name="grid" size={15} />
+                      <span className="whitespace-nowrap">3 ảnh trước</span>
+                    </ToolButton>
+                  )}
                   <div className="hidden items-center gap-1.5 md:flex">
                     <AspectMenu ratios={ratios} value={aspectRatio} onChange={setAspectRatio} />
                     {countControl}
@@ -489,7 +624,7 @@ export function Workspace({ kind, fromJobId, initialPrompt, initialFrame }: { ki
                     )}
                   </span>
                 )}
-                <GenerateButton cost={cost} quoting={quoting} pending={submitting} disabled={!canSubmit} />
+                <GenerateButton cost={cost} quoting={quoting} pending={submitting || picking} disabled={!canSubmit} label={pickQuote ? "3 ảnh" : "Tạo"} />
               </div>
             </>
           )}

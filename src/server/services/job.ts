@@ -1,8 +1,10 @@
 import { warmMedia } from "@/lib/thumb";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Prisma, type AiModel, type Job, type JobKind, type JobStatus, type ModelProvider, type Plan } from "@prisma/client";
+import { z } from "zod";
 import { db } from "@/lib/db";
 import { AppError } from "@/lib/errors";
 import { publishEvent } from "@/lib/events";
@@ -339,6 +341,71 @@ export async function createJobs(
     prepared.push(await prepareJob(userId, it.input, plan, { storyId, shotIndex: it.shotIndex, enqueue: it.enqueue }));
   }
   return insertJobs(userId, plan, prepared);
+}
+
+export const KEYFRAME_COUNT = 3;
+
+export const keyframesSchema = z.object({
+  prompt: z.string().trim().min(1).max(2000),
+  aspectRatio: z.string().min(1),
+  imageModelId: z.string().min(1).optional(),
+  autoWrite: z.boolean().optional(),
+  // Video sẽ tạo từ ảnh được chọn: kiểm trước để không tốn Credit ảnh rồi mới biết video không tạo được.
+  video: z.object({ modelId: z.string().min(1), durationSec: z.union([z.literal(5), z.literal(10)]).optional() }),
+});
+export type KeyframesInput = z.infer<typeof keyframesSchema>;
+
+// Model ảnh cho 3 ảnh khởi đầu: model người dùng chọn (nếu hợp gói + tỷ lệ), không thì model ảnh đầu tiên dùng được.
+async function keyframeModel(plan: Plan, aspectRatio: string, preferredId?: string): Promise<AiModel> {
+  const fits = (m: AiModel) =>
+    m.enabled && m.kind === "IMAGE" && m.minPlanRank <= plan.rank && (((m.options ?? {}) as { aspectRatios?: string[] }).aspectRatios ?? []).includes(aspectRatio);
+  const preferred = preferredId ? await db.aiModel.findUnique({ where: { id: preferredId } }) : null;
+  if (preferred && fits(preferred)) return preferred;
+  const list = await db.aiModel.findMany({ where: { enabled: true, kind: "IMAGE", minPlanRank: { lte: plan.rank } }, orderBy: { sort: "asc" } });
+  const found = list.find(fits);
+  if (!found) throw new AppError("NOT_FOUND", "Chưa có model ảnh nào dùng được cho tỷ lệ này");
+  return found;
+}
+
+export async function quoteKeyframes(
+  userId: string,
+  input: { aspectRatio: string; imageModelId?: string },
+): Promise<{ cost: Prisma.Decimal; imageModelId: string }> {
+  const { plan } = await getActivePlan(userId);
+  const model = await keyframeModel(plan, input.aspectRatio, input.imageModelId);
+  const one = await quote({ kind: "image", modelId: model.id, prompt: "-", aspectRatio: input.aspectRatio, imageCount: 1 }, model);
+  return { cost: one.mul(KEYFRAME_COUNT), imageModelId: model.id };
+}
+
+// Ảnh khởi đầu cho video: 3 job ảnh (mỗi job 1 ảnh, chạy được với mọi model ảnh) cùng nhóm `pickGroup`,
+// giữ Credit chung 1 transaction và chỉ tính 1 lần giới hạn tác vụ đồng thời.
+export async function createKeyframes(userId: string, input: KeyframesInput): Promise<{ group: string; jobs: Job[] }> {
+  if (await isMaintenance()) throw new AppError("MAINTENANCE", "Hệ thống đang bảo trì, vui lòng quay lại sau");
+  const p = keyframesSchema.parse(input);
+  const { plan } = await getActivePlan(userId);
+
+  const videoModel = await loadEnabledModel(p.video.modelId);
+  validateParams(
+    { kind: "video", modelId: videoModel.id, prompt: p.prompt, aspectRatio: p.aspectRatio, durationSec: p.video.durationSec ?? 5, inputUrl: "-" },
+    videoModel,
+    plan,
+  );
+  await assertMuseVideoAvailable(videoModel);
+
+  const imageModel = await keyframeModel(plan, p.aspectRatio, p.imageModelId);
+  const group = randomUUID();
+  const prepared: Prepared[] = [];
+  for (let i = 0; i < KEYFRAME_COUNT; i++) {
+    prepared.push(
+      await prepareJob(
+        userId,
+        { kind: "image", modelId: imageModel.id, prompt: p.prompt, aspectRatio: p.aspectRatio, imageCount: 1, ...(p.autoWrite ? { autoWrite: true } : {}) },
+        plan,
+        { extraParams: { pickGroup: group } },
+      ),
+    );
+  }
+  return { group, jobs: await insertJobs(userId, plan, prepared) };
 }
 
 // Đưa job đã tạo (queuedAt null) vào hàng đợi; chỉ 1 lời gọi thắng.
