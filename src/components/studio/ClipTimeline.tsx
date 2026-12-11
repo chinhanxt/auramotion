@@ -1,12 +1,13 @@
 "use client";
 
 import { useState } from "react";
-import { IconButton } from "@/components/ui/Button";
+import { Button, IconButton } from "@/components/ui/Button";
 import { Slider } from "@/components/ui/Controls";
 import { cx } from "@/components/ui/cx";
 import { Icon } from "@/components/ui/Icon";
 import type { PickedClip } from "./ClipPicker";
 import { posterUrl, thumbUrl } from "@/lib/media-url";
+import { postJson } from "@/lib/api-client";
 
 export type TimelineClip = PickedClip & {
   key: string;
@@ -221,8 +222,60 @@ export function ClipInspector({
           </label>
         </div>
       )}
+      {clip.kind === "video" && <AiCut key={clip.key} clip={clip} onPatch={onPatch} />}
       {err && <p className="text-xs text-danger">{err}</p>}
       <p className="text-xs text-dim">Alt + ←/→ để đổi thứ tự bằng bàn phím.</p>
     </div>
+  );
+}
+
+// Cắt bằng câu lệnh: AI xem khung hình của clip rồi điền điểm bắt đầu / kết thúc.
+function AiCut({ clip, onPatch }: { clip: TimelineClip; onPatch: (patch: Partial<TimelineClip>) => void }) {
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
+
+  async function run() {
+    const instruction = text.trim();
+    if (instruction.length < 2 || busy) return;
+    setBusy(true);
+    setNote(null);
+    try {
+      const r = await postJson<{ in: number; out: number; reason: string }>("/api/ai/cut", { jobId: clip.jobId, index: clip.index, instruction });
+      onPatch({ in: r.in, out: r.out });
+      setNote({ ok: true, text: `${r.in}s → ${r.out}s${r.reason ? ` · ${r.reason}` : ""}` });
+    } catch (e) {
+      setNote({ ok: false, text: (e as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form
+      className="space-y-2 rounded-m2 bg-white/[.03] p-2.5 hairline"
+      onSubmit={(e) => {
+        e.preventDefault();
+        run();
+      }}
+    >
+      <p className="flex items-center gap-1.5 text-xs font-medium text-[#c9bdff]">
+        <Icon name="wand" size={13} /> AI cắt theo câu lệnh
+      </p>
+      <div className="flex gap-2">
+        <input
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          maxLength={300}
+          placeholder="VD: lấy đoạn con mèo nhảy lên bàn"
+          aria-label="Câu lệnh cắt video"
+          className="h-10 min-w-0 flex-1 rounded-m1 bg-white/[.04] px-3 text-sm shadow-[inset_0_0_0_1px_var(--color-line2)] outline-none focus:shadow-[inset_0_0_0_1px_var(--color-accent)]"
+        />
+        <Button type="submit" size="sm" variant="primary" disabled={busy || text.trim().length < 2} className="h-10 shrink-0">
+          {busy ? "Đang xem…" : "Cắt"}
+        </Button>
+      </div>
+      {note && <p className={cx("text-xs", note.ok ? "text-fg/80" : "text-danger")}>{note.text}</p>}
+    </form>
   );
 }

@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 import { redis } from "@/lib/redis";
 import { AcpUnavailable, acpText } from "@/server/ai/acp/runtime";
 import { CodexAppServerUnavailable, codexAppText } from "@/server/ai/codex/appserver";
@@ -51,6 +53,8 @@ export type AiTextInput = {
   validate?: (text: string) => unknown;
   // Muse (có threadKey): chưa đạt thì nhắn thêm 1 câu trong CÙNG thread trước khi chuyển provider.
   followUp?: string;
+  // Ảnh (đường dẫn PNG/JPEG trên máy) cho AI xem: agy qua ACP, codex qua `codex exec -i`; Muse chat không nhận ảnh.
+  images?: string[];
 };
 
 export type Breakdown = { startMs?: number; sessionMs?: number; modelMs?: number };
@@ -76,6 +80,7 @@ export type ProviderRun = (args: {
   step: ChainStep;
   roles: AiRoles;
   timeoutMs: number;
+  images?: string[];
 }) => Promise<string | RunOutput>;
 
 export type GatewayDeps = {
@@ -122,6 +127,14 @@ export function codexTransport(): "app-server" | "exec" {
   return process.env.CODEX_TRANSPORT === "exec" ? "exec" : "app-server";
 }
 
+const IMAGE_MIME: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp" };
+
+async function readImages(files: string[]): Promise<{ mimeType: string; data: string }[]> {
+  return Promise.all(
+    files.map(async (f) => ({ mimeType: IMAGE_MIME[path.extname(f).toLowerCase()] ?? "image/jpeg", data: (await readFile(f)).toString("base64") })),
+  );
+}
+
 function joinText(prompt: string, system?: string): string {
   return system ? `${system}\n\n${prompt}` : prompt;
 }
@@ -130,9 +143,14 @@ const INVALID_MODEL = /invalid model selection|not recognized as a known model/i
 
 function defaultRunners(deps: GatewayDeps): Record<AiProvider, ProviderRun> {
   return {
-    agy: async ({ prompt, system, signal, step, roles, timeoutMs }) => {
+    agy: async ({ prompt, system, signal, step, roles, timeoutMs, images }) => {
       const model = step.model || DEFAULT_AGY_MODEL;
       const text = joinText(prompt, system);
+      if (images?.length) {
+        // agy CLI không nhận ảnh: chỉ ACP.
+        const r = await acpText({ text, model, fallbackModels: [DEFAULT_AGY_MODEL], signal, timeoutMs, images: await readImages(images) });
+        return { text: r.text, model: r.model, breakdown: r.breakdown };
+      }
       if (agyTransport(roles) === "acp") {
         try {
           const r = await acpText({ text, model, fallbackModels: [DEFAULT_AGY_MODEL], signal, timeoutMs });
@@ -154,12 +172,17 @@ function defaultRunners(deps: GatewayDeps): Record<AiProvider, ProviderRun> {
         throw err;
       }
     },
-    codex: async ({ prompt, system, signal, step, roles, timeoutMs }) => {
+    codex: async ({ prompt, system, signal, step, roles, timeoutMs, images }) => {
       // Mắt xích ghi profile riêng thì dùng profile đó, không thì profile đang bật.
       const profile = step.profile || roles.codex.profile;
       const home = await activeCodexHome(profile);
       const text = joinText(prompt, system);
       const effort = step.effort || "low";
+      if (images?.length) {
+        const started = Date.now();
+        const out = await codexText(text, effort, { model: step.model || undefined, signal, home, images });
+        return { text: out, model: step.model, breakdown: { modelMs: Date.now() - started } };
+      }
       if (codexTransport() === "app-server") {
         try {
           const r = await codexAppText({ home, prompt: text, model: step.model || undefined, effort, timeoutMs, signal });
@@ -173,7 +196,8 @@ function defaultRunners(deps: GatewayDeps): Record<AiProvider, ProviderRun> {
       const out = await codexText(text, effort, { model: step.model || undefined, signal, home });
       return { text: out, model: step.model, breakdown: { modelMs: Date.now() - started } };
     },
-    muse: async ({ prompt, system, threadKey, signal, step, timeoutMs }) => {
+    muse: async ({ prompt, system, threadKey, signal, step, timeoutMs, images }) => {
+      if (images?.length) throw new EngineError("BAD_INPUT", "Muse chat không xem được ảnh");
       const scheduler = deps.scheduler ?? getScheduler();
       const t0 = Date.now();
       const lease = await scheduler.acquire("chat", { timeoutMs, signal });
@@ -333,7 +357,7 @@ export async function aiText(input: AiTextInput, deps: GatewayDeps = {}): Promis
     const started = Date.now();
     const signal = AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(input.signal ? [input.signal] : []), ...(race ? [race] : [])]);
     const run = (prompt: string) =>
-      runners[provider]({ prompt, system: input.system, threadKey: input.threadKey, signal, setting, step, roles, timeoutMs });
+      runners[provider]({ prompt, system: input.system, threadKey: input.threadKey, signal, setting, step, roles, timeoutMs, images: input.images });
     try {
       let out = normalize(await run(input.prompt));
       let data: unknown;

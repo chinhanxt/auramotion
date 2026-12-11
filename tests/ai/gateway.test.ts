@@ -28,6 +28,20 @@ describe("ai gateway", () => {
     await db.$disconnect();
   });
 
+  it("gửi ảnh cho provider xem được ảnh; Muse không xem ảnh thì chuyển provider sau", async () => {
+    const muse: ProviderRun = vi.fn(async ({ images }) => {
+      if (images?.length) throw new EngineError("BAD_INPUT", "Muse chat không xem được ảnh");
+      return "muse";
+    });
+    const agy: ProviderRun = vi.fn(async ({ images }) => `agy:${images?.join(",")}`);
+    const res = await aiText(
+      { prompt: "p", images: ["/tmp/a.jpg"] },
+      { setting: { order: ["muse", "agy"], timeoutSec: 5 }, runners: { muse, agy } },
+    );
+    expect(res.text).toBe("agy:/tmp/a.jpg");
+    expect(res.provider).toBe("agy");
+  });
+
   it("falls back to the next provider and records health", async () => {
     const agy: ProviderRun = vi.fn(async () => {
       throw new Error("agy down");

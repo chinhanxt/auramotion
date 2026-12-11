@@ -19,7 +19,7 @@ export function codexBin(): string {
 export async function codexText(
   prompt: string,
   effort = "low",
-  opts: { model?: string; signal?: AbortSignal; home?: string } = {},
+  opts: { model?: string; signal?: AbortSignal; home?: string; images?: string[] } = {},
 ): Promise<string> {
   const { result } = await runCli({
     ...(opts.home ? { env: { CODEX_HOME: opts.home } } : {}),
@@ -36,6 +36,7 @@ export async function codexText(
       "-c",
       `model_reasoning_effort="${effort}"`,
       ...(opts.model ? ["-m", opts.model] : []),
+      ...(opts.images ?? []).flatMap((f) => ["-i", f]),
       "-o",
       path.join(dir, "last.txt"),
       "--",

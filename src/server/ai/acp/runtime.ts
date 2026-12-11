@@ -4,7 +4,7 @@ import path from "node:path";
 import { agyBin } from "@/server/engines/agy";
 import { EngineError } from "@/server/engines/types";
 import { getAiRoles, runtimeDir } from "@/server/ai/roles";
-import { AcpAgent, type AgentOptions, type ModelInfo } from "./agent";
+import { AcpAgent, type AgentOptions, type ContentPart, type ModelInfo } from "./agent";
 import { AgentPool } from "./pool";
 import { RpcError } from "./rpc";
 
@@ -196,6 +196,8 @@ export async function acpText(args: {
   fallbackModels?: string[];
   signal?: AbortSignal;
   timeoutMs: number;
+  // Ảnh gửi kèm (base64), đứng trước câu chữ.
+  images?: { mimeType: string; data: string }[];
 }): Promise<AcpTextResult> {
   if (args.signal?.aborted) throw new EngineError("CANCELED", "Đã hủy");
   const t0 = Date.now();
@@ -212,7 +214,8 @@ export async function acpText(args: {
   const onAbort = () => lease.agent.cancel(lease.sessionId);
   args.signal?.addEventListener("abort", onAbort, { once: true });
   try {
-    const r = await lease.agent.prompt(lease.sessionId, [{ type: "text", text: args.text }], undefined, args.timeoutMs);
+    const blocks: ContentPart[] = [...(args.images ?? []).map((i) => ({ type: "image" as const, ...i })), { type: "text", text: args.text }];
+    const r = await lease.agent.prompt(lease.sessionId, blocks, undefined, args.timeoutMs);
     if (args.signal?.aborted) throw new EngineError("CANCELED", "Đã hủy");
     if (r.stopReason === "cancelled") throw new EngineError("CANCELED", "Google ACP đã hủy lượt");
     if (!r.text.trim()) throw new EngineError("AGY_FAILED", `Google ACP trả rỗng (${r.stopReason}${r.agyBlocked ? ", bị bộ lọc chặn" : ""})`);
