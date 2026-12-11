@@ -46,7 +46,7 @@ export function StoryComposer({ initialIdea = "" }: { initialIdea?: string }) {
       const form = new FormData();
       form.append("file", file);
       form.append("kind", "video");
-      const { url } = await api<{ url: string }>("/api/uploads", { method: "POST", body: form });
+      const { url } = await api<{ url: string }>("/api/uploads?kind=video", { method: "POST", body: form });
       setReference({ url, name: file.name });
       toast.success("Đã nhận video mẫu", { body: "AI sẽ bóc tách từng cảnh và làm theo phong cách đó" });
     } catch (e) {

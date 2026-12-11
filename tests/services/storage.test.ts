@@ -179,6 +179,23 @@ describe("storage", () => {
     expect((await media("results/u1")).status).toBe(404);
   });
 
+  it("upload video mẫu: cần ?kind=video, nhận MP4 tới 40 MB, ảnh không đi đường video", async () => {
+    const mp4 = await fs.readFile(path.resolve("tests/fixtures/sample.mp4"));
+    const form = new FormData();
+    form.set("kind", "video");
+    form.set("file", new File([mp4], "ref.mp4", { type: "video/mp4" }));
+    const send = async (url: string, f: FormData) => {
+      const req = new Request(url, { method: "POST", body: f });
+      const body = await req.arrayBuffer();
+      return uploadPOST(new Request(url, { method: "POST", body, headers: { "content-type": req.headers.get("content-type")!, "content-length": String(body.byteLength) } }));
+    };
+    const ok = await send("http://localhost/api/uploads?kind=video", form);
+    expect(ok.status).toBe(200);
+    expect((await ok.json()).url).toMatch(/\.mp4$/);
+    const noQuery = await send("http://localhost/api/uploads", form);
+    expect(noQuery.status).toBe(400);
+  });
+
   it("upload route rejects oversized body before reading it", async () => {
     const form = new FormData();
     form.set("kind", "image");

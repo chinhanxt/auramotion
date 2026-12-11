@@ -117,8 +117,11 @@ export async function renderSalesOverlay(
   signal?: AbortSignal,
 ): Promise<void> {
   const { bin, prefix } = hyperframesCmd();
+  // runCli chỉ truyền biến hệ thống: đường dẫn Chrome cho HyperFrames phải chuyển tường minh.
+  const browser = process.env.HYPERFRAMES_BROWSER_PATH;
   await runCli({
     bin,
+    ...(browser ? { env: { HYPERFRAMES_BROWSER_PATH: browser } } : {}),
     setup: async (dir) => {
       await mkdir(path.join(dir, "assets"), { recursive: true });
       await copyFile(video, path.join(dir, "assets", "bg.mp4"));
