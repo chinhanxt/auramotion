@@ -33,6 +33,13 @@ const videoParams = z.object({
   skillId: z.string().min(1).optional(),
 });
 
+export const salesOverlaySchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  price: z.string().trim().min(1).max(40).optional(),
+  points: z.array(z.string().trim().min(1).max(80)).max(4),
+  cta: z.string().trim().min(1).max(40).optional(),
+});
+
 const assembleParams = z.object({
   kind: z.literal("assemble"),
   modelId: z.string().min(1),
@@ -56,6 +63,8 @@ const assembleParams = z.object({
   musicId: z.string().min(1).optional(),
   subtitles: z.boolean(),
   keepClipAudio: z.boolean(),
+  // Video bán hàng: lớp chữ HyperFrames phủ lên video đã ghép.
+  overlay: salesOverlaySchema.optional(),
 });
 
 export const generationParamsSchema = z.discriminatedUnion("kind", [imageParams, videoParams, assembleParams]);

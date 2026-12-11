@@ -18,6 +18,7 @@ const NAV: { href: string; label: string; icon: IconName; match?: string }[] = [
   { href: "/studio/image", label: "Ảnh", icon: "image" },
   { href: "/studio/video", label: "Video", icon: "video" },
   { href: "/studio/story", label: "Story", icon: "story" },
+  { href: "/studio/sales", label: "Bán hàng", icon: "tag" },
   { href: "/studio/edit", label: "Ghép", icon: "cut" },
   { href: "/library", label: "Thư viện", icon: "library" },
 ];
@@ -173,7 +174,7 @@ function TabBar() {
   return (
     <nav
       aria-label="Điều hướng"
-      className="glass-strong fixed inset-x-0 bottom-0 z-50 grid grid-cols-6 border-t border-line pb-[var(--safe-b)] md:hidden"
+      className="glass-strong fixed inset-x-0 bottom-0 z-50 grid grid-cols-7 border-t border-line pb-[var(--safe-b)] md:hidden"
     >
       {NAV.map((n) => {
         const active = isActive(pathname, n.href);
@@ -182,7 +183,7 @@ function TabBar() {
             key={n.href}
             href={n.href}
             aria-current={active ? "page" : undefined}
-            className={cx("press flex h-[58px] flex-col items-center justify-center gap-1 text-[10.5px] font-medium", active ? "text-fg" : "text-muted")}
+            className={cx("press flex h-[58px] min-w-0 flex-col items-center justify-center gap-1 whitespace-nowrap text-[10px] font-medium", active ? "text-fg" : "text-muted")}
           >
             <span className={cx("flex h-7 w-11 items-center justify-center rounded-full transition-colors duration-[260ms]", active && "bg-white/[.1]")}>
               <Icon name={n.icon} size={19} />

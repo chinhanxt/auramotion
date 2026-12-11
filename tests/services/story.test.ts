@@ -245,6 +245,33 @@ describe("story", () => {
     expect(done.cover).toBe(jobs[0].resultUrls[0] ?? (await shotJobs(story.id))[0].resultUrls[0]);
   });
 
+  it("video bán hàng: ảnh sản phẩm làm khung đầu mọi cảnh; ghép có giọng đọc tên/giá/ý chính + lớp chữ, tắt phụ đề", async () => {
+    const photo = await putFile(path.resolve("tests/fixtures/sample.png"), `uploads/${userId}/product.png`);
+    const product = { name: "Nước hoa Hổ Phách", price: "299.000đ", points: ["Lưu hương 12 giờ", "Freeship"], cta: "Mua ngay", imageUrl: photo };
+    const story = await readyStory({ autoAssemble: true, product, assemble: { voice: { preset: "Trúc Ly" } } });
+    await renderStory(userId, story.id);
+    const jobs = await shotJobs(story.id);
+    expect(jobs.map((j) => j.inputUrl)).toEqual([photo, photo, photo]);
+    for (const j of jobs) await succeed(j);
+    await advanceStory(story.id);
+    const assemble = await db.job.findFirstOrThrow({ where: { storyId: story.id, kind: "ASSEMBLE" } });
+    expect(assemble.params).toMatchObject({
+      lines: ["Nước hoa Hổ Phách, giá chỉ 299.000đ.", "Lưu hương 12 giờ.", "Freeship.", "Mua ngay!"],
+      voice: { preset: "Trúc Ly" },
+      subtitles: false,
+      keepClipAudio: false,
+      overlay: { name: "Nước hoa Hổ Phách", price: "299.000đ", points: ["Lưu hương 12 giờ", "Freeship"], cta: "Mua ngay" },
+    });
+  });
+
+  it("video bán hàng: không dùng được ảnh của người khác", async () => {
+    const other = await db.user.create({ data: { email: "other-sales@test.local", name: "o" } });
+    const photo = await putFile(path.resolve("tests/fixtures/sample.png"), `uploads/${other.id}/product.png`);
+    await expect(
+      createStory(userId, { idea: "x", aspect: "9:16", shotCount: 2, shotDurationSec: 5, product: { name: "A", points: [], imageUrl: photo } }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+  });
+
   it("failed shot → FAILED, retry shot → RENDERING with a new job; manual assemble", async () => {
     const story = await readyStory();
     await renderStory(userId, story.id);

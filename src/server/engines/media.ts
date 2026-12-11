@@ -84,3 +84,12 @@ export async function extractLastFrame(video: string, out: string): Promise<void
   const info = await probeMedia(out);
   if (!info?.hasVideo) throw new EngineError("FRAME_FAILED", "Khung cuối rỗng", true);
 }
+
+// Hình của `video` + tiếng của `audioFrom` (nếu có) → `out` (không mã hóa lại hình).
+export async function muxAudio(video: string, audioFrom: string, out: string): Promise<void> {
+  const res = await run(ffmpegBin(), [
+    ...["-v", "error", "-y", "-i", video, "-i", audioFrom],
+    ...["-map", "0:v:0", "-map", "1:a:0?", "-c:v", "copy", "-c:a", "aac", "-shortest", "-movflags", "+faststart", out],
+  ]);
+  if (res.code !== 0) throw new EngineError("OVERLAY_FAILED", `Không ghép được tiếng: ${res.stderr.slice(-200)}`);
+}

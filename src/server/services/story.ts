@@ -16,9 +16,9 @@ import { extractLastFrame } from "@/server/engines/media";
 import { loadPreset, loadSkill } from "@/server/engines/prompt-writer";
 import { EngineError } from "@/server/engines/types";
 import { chargeFor, holdFor, publishCredit, refundFor } from "@/server/services/credit";
-import { assertMuseVideoAvailable, cancelJob, createJob, createJobs, enqueueCreatedJob, failJob } from "@/server/services/job";
+import { assertMuseVideoAvailable, cancelJob, checkInputUrl, createJob, createJobs, enqueueCreatedJob, failJob } from "@/server/services/job";
 import { getActivePlan } from "@/server/services/plan";
-import { validateParams, type GenerationParams } from "@/server/services/pricing";
+import { salesOverlaySchema, validateParams, type GenerationParams } from "@/server/services/pricing";
 import { getSetting } from "@/server/services/settings";
 
 // Story: 1 ý tưởng → AI (chat chính) lập kịch bản N cảnh → N job VIDEO (chat phụ Muse) → (tùy chọn) tự ghép.
@@ -35,8 +35,16 @@ export type StorySetting = {
   planCost: number;
   maxShots: number;
   planner: AiProvider;
-  assemble: { musicId?: string; subtitles?: boolean; keepClipAudio?: boolean };
+  assemble: { musicId?: string; subtitles?: boolean; keepClipAudio?: boolean; voice?: { preset: string }; product?: StoryProduct };
 };
+
+// Video bán hàng: ảnh sản phẩm làm khung đầu mọi cảnh; giọng đọc + lớp chữ (tên, giá, ý chính, lời kêu gọi) khi ghép.
+export const storyProductSchema = salesOverlaySchema.extend({ imageUrl: z.string().min(1).optional() });
+export type StoryProduct = z.infer<typeof storyProductSchema>;
+
+export function salesLines(p: StoryProduct): string[] {
+  return [`${p.name}${p.price ? `, giá chỉ ${p.price}` : ""}.`, ...p.points.map((x) => `${x.replace(/[.!?…]+$/, "")}.`), `${p.cta ?? "Đặt mua ngay"}!`];
+}
 
 export const PLAN_FOLLOW_UP = "Return only valid JSON, shots must be an array.";
 
@@ -52,6 +60,7 @@ const assembleOpts = z
     musicId: z.string().trim().min(1).max(100).optional(),
     subtitles: z.boolean().optional(),
     keepClipAudio: z.boolean().optional(),
+    voice: z.object({ preset: z.string().trim().min(1).max(60) }).optional(),
   })
   .strict();
 
@@ -68,6 +77,7 @@ export const storyCreateSchema = z.object({
   autoRun: z.boolean().default(false),
   autoAssemble: z.boolean().default(false),
   assemble: assembleOpts.optional(),
+  product: storyProductSchema.optional(),
 });
 export type StoryCreateInput = z.input<typeof storyCreateSchema>;
 
@@ -237,7 +247,8 @@ export async function createStory(userId: string, input: StoryCreateInput) {
   // Kiểm gói ngay (thời lượng cảnh, tỷ lệ) để không tốn phí lập kịch bản rồi mới báo lỗi.
   validateParams({ kind: "video", modelId: model.id, prompt: "x", aspectRatio: data.aspect, durationSec: data.shotDurationSec }, model, plan);
   await assertMuseVideoAvailable(model);
-  const assemble = { ...setting.assemble, ...(data.assemble ?? {}) };
+  if (data.product?.imageUrl) await checkInputUrl(userId, data.product.imageUrl);
+  const assemble = { ...setting.assemble, ...(data.assemble ?? {}), ...(data.product ? { product: data.product } : {}) };
   if (assemble.musicId) {
     const tracks = await getSetting<{ id: string }[]>("music_tracks").catch(() => []);
     if (!Array.isArray(tracks) || !tracks.some((t) => t.id === assemble.musicId)) throw new AppError("VALIDATION", "Nhạc nền không tồn tại");
@@ -370,13 +381,19 @@ async function ownStory(userId: string | undefined, storyId: string): Promise<St
   return story;
 }
 
+function storyProduct(story: Story): StoryProduct | undefined {
+  return ((story.assemble ?? {}) as StorySetting["assemble"]).product;
+}
+
 function shotInput(story: Story, modelId: string, shot: StoryPlanShot, style: Preset | null): GenerationParams {
+  const imageUrl = storyProduct(story)?.imageUrl;
   return {
     kind: "video",
     modelId,
     prompt: shotPrompt(shot, style),
     aspectRatio: story.aspect,
     durationSec: story.shotDurationSec as 5 | 10,
+    ...(imageUrl ? { inputUrl: imageUrl } : {}),
   };
 }
 
@@ -484,15 +501,19 @@ export async function advanceStory(storyId: string): Promise<void> {
 async function startAssemble(story: Story, shots: Job[]): Promise<Job> {
   const model = await assembleModel();
   const opts = (story.assemble ?? {}) as StorySetting["assemble"];
+  const product = opts.product;
   const params: GenerationParams = {
     kind: "assemble",
     modelId: model.id,
     aspect: story.aspect as (typeof ASPECTS)[number],
     clips: shots.map((j) => ({ jobId: j.id })),
-    lines: [],
-    subtitles: opts.subtitles ?? false,
-    keepClipAudio: opts.keepClipAudio ?? true,
+    // Video bán hàng: đọc tên + giá, từng ý chính, lời kêu gọi; chữ đã có ở lớp phủ nên tắt phụ đề, tắt tiếng clip.
+    lines: product ? salesLines(product) : [],
+    subtitles: product ? false : (opts.subtitles ?? false),
+    keepClipAudio: product ? false : (opts.keepClipAudio ?? true),
     ...(opts.musicId ? { musicId: opts.musicId } : {}),
+    ...(product && opts.voice ? { voice: opts.voice } : {}),
+    ...(product ? { overlay: { name: product.name, points: product.points, ...(product.price ? { price: product.price } : {}), ...(product.cta ? { cta: product.cta } : {}) } } : {}),
   };
   if (!(await setStatus(story.id, ["RENDERING", "FAILED", "DONE"], { status: "ASSEMBLING", error: null }))) {
     throw new AppError("CONFLICT", "Kịch bản đang ghép");

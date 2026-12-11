@@ -7,6 +7,8 @@ import { db } from "@/lib/db";
 import { AppError } from "@/lib/errors";
 import { storagePath } from "@/lib/storage";
 import { buildAssembleSpec, runAssemble, type ClipFile } from "@/server/engines/assemble";
+import { muxAudio, probeMedia } from "@/server/engines/media";
+import { renderSalesOverlay } from "@/server/engines/overlay";
 import { EngineError } from "@/server/engines/types";
 import { generationParamsSchema } from "@/server/services/pricing";
 import { getSetting } from "@/server/services/settings";
@@ -88,7 +90,22 @@ export async function runAssembleJob(job: Job, signal?: AbortSignal): Promise<st
     const ref = p.voice?.refUrl ? await mediaFile(p.voice.refUrl, "BAD_INPUT", `uploads/${job.userId}/`) : null;
     const { output } = await runAssemble(buildAssembleSpec(p, files, music, ref, out), signal);
     if (path.resolve(output) !== out) await fs.rm(out, { force: true });
-    return output;
+    if (!p.overlay) return output;
+    // Phủ lớp chữ bán hàng (HyperFrames dựng hình không tiếng) rồi lấy lại tiếng của bản ghép.
+    const info = await probeMedia(output);
+    const silent = path.join(os.tmpdir(), `aura-ov-${randomUUID()}.mp4`);
+    const final = path.join(os.tmpdir(), `aura-out-${randomUUID()}.mp4`);
+    try {
+      await renderSalesOverlay(output, p.overlay, p.aspect, info?.duration || 5, silent, signal);
+      await muxAudio(silent, output, final);
+      return final;
+    } catch (err) {
+      await fs.rm(final, { force: true });
+      throw err;
+    } finally {
+      await fs.rm(silent, { force: true });
+      await fs.rm(output, { force: true });
+    }
   } catch (err) {
     await fs.rm(out, { force: true });
     throw err;

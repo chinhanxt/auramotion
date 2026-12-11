@@ -146,7 +146,7 @@ async function afterSettled(jobId: string): Promise<void> {
 // ---------- Tạo job ----------
 
 // Ảnh đầu vào: upload của chính user, hoặc kết quả của một job SUCCEEDED của chính user.
-async function checkInputUrl(userId: string, url: string): Promise<void> {
+export async function checkInputUrl(userId: string, url: string): Promise<void> {
   const key = mediaKey(url);
   if (!key) throw new AppError("VALIDATION", "Ảnh tham chiếu không hợp lệ");
   const filePath = storagePath(key);
