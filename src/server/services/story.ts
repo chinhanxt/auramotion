@@ -13,6 +13,7 @@ import { aiText, extractJson, type AiProvider, type GatewayDeps } from "@/server
 import { repairStoryJson } from "@/server/ai/json-repair";
 import { presetText, renderTemplate } from "@/server/ai/template";
 import { extractLastFrame } from "@/server/engines/media";
+import { withDecompose, type RefShot } from "@/server/engines/rea";
 import { loadPreset, loadSkill } from "@/server/engines/prompt-writer";
 import { EngineError } from "@/server/engines/types";
 import { chargeFor, holdFor, publishCredit, refundFor } from "@/server/services/credit";
@@ -35,12 +36,23 @@ export type StorySetting = {
   planCost: number;
   maxShots: number;
   planner: AiProvider;
-  assemble: { musicId?: string; subtitles?: boolean; keepClipAudio?: boolean; voice?: { preset: string }; product?: StoryProduct };
+  assemble: {
+    musicId?: string;
+    subtitles?: boolean;
+    keepClipAudio?: boolean;
+    voice?: { preset: string };
+    product?: StoryProduct;
+    reference?: StoryReference;
+  };
 };
 
 // Video bán hàng: ảnh sản phẩm làm khung đầu mọi cảnh; giọng đọc + lớp chữ (tên, giá, ý chính, lời kêu gọi) khi ghép.
 export const storyProductSchema = salesOverlaySchema.extend({ imageUrl: z.string().min(1).optional() });
 export type StoryProduct = z.infer<typeof storyProductSchema>;
+
+// Bắt chước phong cách video mẫu: rea-video bóc tách cảnh → AI xem khung hình từng cảnh, viết lại cho ý tưởng mới.
+export const storyReferenceSchema = z.object({ videoUrl: z.string().min(1).max(300) });
+export type StoryReference = z.infer<typeof storyReferenceSchema>;
 
 export function salesLines(p: StoryProduct): string[] {
   return [`${p.name}${p.price ? `, giá chỉ ${p.price}` : ""}.`, ...p.points.map((x) => `${x.replace(/[.!?…]+$/, "")}.`), `${p.cta ?? "Đặt mua ngay"}!`];
@@ -78,6 +90,7 @@ export const storyCreateSchema = z.object({
   autoAssemble: z.boolean().default(false),
   assemble: assembleOpts.optional(),
   product: storyProductSchema.optional(),
+  reference: storyReferenceSchema.optional(),
 });
 export type StoryCreateInput = z.input<typeof storyCreateSchema>;
 
@@ -248,7 +261,13 @@ export async function createStory(userId: string, input: StoryCreateInput) {
   validateParams({ kind: "video", modelId: model.id, prompt: "x", aspectRatio: data.aspect, durationSec: data.shotDurationSec }, model, plan);
   await assertMuseVideoAvailable(model);
   if (data.product?.imageUrl) await checkInputUrl(userId, data.product.imageUrl);
-  const assemble = { ...setting.assemble, ...(data.assemble ?? {}), ...(data.product ? { product: data.product } : {}) };
+  if (data.reference) await referenceFile(userId, data.reference.videoUrl);
+  const assemble = {
+    ...setting.assemble,
+    ...(data.assemble ?? {}),
+    ...(data.product ? { product: data.product } : {}),
+    ...(data.reference ? { reference: data.reference } : {}),
+  };
   if (assemble.musicId) {
     const tracks = await getSetting<{ id: string }[]>("music_tracks").catch(() => []);
     if (!Array.isArray(tracks) || !tracks.some((t) => t.id === assemble.musicId)) throw new AppError("VALIDATION", "Nhạc nền không tồn tại");
@@ -293,6 +312,56 @@ export async function createStory(userId: string, input: StoryCreateInput) {
   return toStoryItem(story);
 }
 
+// Video mẫu phải là file người dùng tự tải lên (uploads/<user>/…mp4|webm).
+async function referenceFile(userId: string, url: string): Promise<string> {
+  const prefix = `${MEDIA_PREFIX}uploads/${userId}/`;
+  const name = url.startsWith(prefix) ? url.slice(prefix.length) : "";
+  if (!/^[\w-]+\.(mp4|webm)$/.test(name)) throw new AppError("VALIDATION", "Video mẫu không hợp lệ");
+  const file = storagePath(`uploads/${userId}/${name}`);
+  if (!(await fs.stat(file).catch(() => null))?.isFile()) throw new AppError("VALIDATION", "Không tìm thấy video mẫu, vui lòng tải lên lại");
+  return file;
+}
+
+const REFERENCE_SYSTEM = [
+  "You remake the STYLE of a reference video for a new idea, for the Muse image-to-video / text-to-video model.",
+  "Images: for each reference shot, one strip of 4 frames stamped with their time in seconds, in shot order.",
+  "For each shot read: framing (close-up / medium / wide), camera move, subject placement, lighting, colour palette, mood and pace.",
+  "Then write the new film: the same shot structure and order, each new shot copying that reference shot's framing, camera move,",
+  "lighting and colour, but showing the user's idea instead of the reference content. Never copy people, logos, brands or text from the reference.",
+  "Each shot prompt is English, 1-3 sentences, exactly one smooth camera move, no aspect or size words.",
+  'Return strict JSON only: {"title": "<short Vietnamese title>", "shots": [{"title": "<Vietnamese>", "prompt": "...", "camera": "...", "durationSec": number}]}',
+].join("\n");
+
+export function referencePrompt(idea: string, shots: RefShot[], count: number, duration: number): string {
+  const list = shots.map((s, i) => `Shot ${i + 1}: ${s.start.toFixed(1)}s–${s.end.toFixed(1)}s (${(s.end - s.start).toFixed(1)}s)`).join("\n");
+  const pick = shots.length > count ? ` The reference has ${shots.length} shots: keep the ${count} most representative, in order.` : "";
+  return `New idea: ${idea}\nReference shots:\n${list}\nWrite exactly ${Math.min(count, Math.max(2, shots.length))} shots, ${duration} seconds each.${pick}`;
+}
+
+async function planFromReference(story: Story, ref: StoryReference, deps: GatewayDeps) {
+  const file = await referenceFile(story.userId, ref.videoUrl);
+  return planReferenceShots(file, story.idea, story.shotCount, story.shotDurationSec, deps);
+}
+
+export async function planReferenceShots(file: string, idea: string, maxShots: number, duration: number, deps: GatewayDeps = {}) {
+  return withDecompose(file, async (all) => {
+    const shots = all.slice(0, 12);
+    const count = Math.min(maxShots, Math.max(2, shots.length));
+    const opts = { shotCount: count, durationSec: duration };
+    const res = await aiText(
+      {
+        system: REFERENCE_SYSTEM,
+        prompt: referencePrompt(idea, shots, count, duration),
+        images: shots.map((s) => s.image).filter((f): f is string => Boolean(f)),
+        validate: (text) => parseStoryPlan(text, opts),
+        role: "story",
+      },
+      deps,
+    );
+    return res.data as ReturnType<typeof parseStoryPlan>;
+  });
+}
+
 export async function failPlanning(storyId: string, code: string): Promise<void> {
   const failed = await setStatus(storyId, ["PLANNING"], { status: "FAILED", error: code.slice(0, 200) });
   await refundFor({ storyId });
@@ -321,22 +390,26 @@ export async function planStory(storyId: string, deps: GatewayDeps = {}): Promis
   });
 
   let parsed: ReturnType<typeof parseStoryPlan>;
+  const reference = ((story.assemble ?? {}) as StorySetting["assemble"]).reference;
   try {
-    const opts = { shotCount: story.shotCount, durationSec: story.shotDurationSec };
-    const res = await aiText(
-      {
-        prompt,
-        system: skill?.instructions ?? FALLBACK_SYSTEM,
-        validate: (text) => parseStoryPlan(text, opts),
-        followUp: `${PLAN_FOLLOW_UP} Exactly ${story.shotCount} distinct shots, no repeated shot.`,
-        // Chuỗi `story` của ai_roles; planner của story lên đầu chuỗi.
-        role: "story",
-        provider: story.planner as AiProvider,
-        threadKey: story.threadKey,
-      },
-      deps,
-    );
-    parsed = res.data as ReturnType<typeof parseStoryPlan>;
+    if (reference) parsed = await planFromReference(story, reference, deps);
+    else {
+      const opts = { shotCount: story.shotCount, durationSec: story.shotDurationSec };
+      const res = await aiText(
+        {
+          prompt,
+          system: skill?.instructions ?? FALLBACK_SYSTEM,
+          validate: (text) => parseStoryPlan(text, opts),
+          followUp: `${PLAN_FOLLOW_UP} Exactly ${story.shotCount} distinct shots, no repeated shot.`,
+          // Chuỗi `story` của ai_roles; planner của story lên đầu chuỗi.
+          role: "story",
+          provider: story.planner as AiProvider,
+          threadKey: story.threadKey,
+        },
+        deps,
+      );
+      parsed = res.data as ReturnType<typeof parseStoryPlan>;
+    }
   } catch (err) {
     console.warn(`[story] lập kịch bản ${storyId} lỗi: ${(err as Error).message.slice(0, 300)}`);
     await failPlanning(storyId, "PLAN_FAILED");

@@ -13,11 +13,14 @@ const execFileAsync = promisify(execFile);
 
 const MEDIA_PREFIX = "/media/";
 export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+// Video mẫu (bắt chước phong cách): lớn hơn ảnh / giọng.
+export const MAX_VIDEO_UPLOAD_BYTES = 40 * 1024 * 1024;
+const VIDEO_MAX_SEC = 90;
 const AUDIO_MIN_SEC = 3;
 const AUDIO_MAX_SEC = 30;
 const DOWNLOAD_TIMEOUT_MS = 5 * 60_000;
 
-type UploadKind = "image" | "audio";
+type UploadKind = "image" | "audio" | "video";
 
 // MIME được chấp nhận (kể cả tên gọi khác của trình duyệt) → định dạng chuẩn.
 const ALLOWED_MIME: Record<UploadKind, Record<string, string>> = {
@@ -32,6 +35,8 @@ const ALLOWED_MIME: Record<UploadKind, Record<string, string>> = {
     "audio/x-m4a": "m4a",
     "audio/webm": "webm",
   },
+  // sniff() gọi mọi file ftyp là m4a: video MP4/MOV lưu đuôi .mp4.
+  video: { "video/mp4": "m4a", "video/quicktime": "m4a", "video/webm": "webm" },
 };
 
 function storageRoot(): string {
@@ -133,7 +138,8 @@ export async function saveUpload(
   kind: UploadKind,
 ): Promise<{ url: string; path: string }> {
   if (file.size === 0) throw new AppError("VALIDATION", "File rỗng");
-  if (file.size > MAX_UPLOAD_BYTES) throw new AppError("VALIDATION", "File vượt quá 10 MB");
+  const max = kind === "video" ? MAX_VIDEO_UPLOAD_BYTES : MAX_UPLOAD_BYTES;
+  if (file.size > max) throw new AppError("VALIDATION", `File vượt quá ${max / 1024 / 1024} MB`);
 
   const mime = file.type.split(";")[0].trim().toLowerCase();
   const expected = ALLOWED_MIME[kind][mime];
@@ -141,11 +147,11 @@ export async function saveUpload(
   if (!expected || sniff(buf) !== expected) {
     throw new AppError(
       "VALIDATION",
-      kind === "image" ? "Chỉ hỗ trợ ảnh JPEG, PNG hoặc WebP" : "Chỉ hỗ trợ âm thanh WAV, MP3, M4A hoặc WebM",
+      kind === "image" ? "Chỉ hỗ trợ ảnh JPEG, PNG hoặc WebP" : kind === "video" ? "Chỉ hỗ trợ video MP4, MOV hoặc WebM" : "Chỉ hỗ trợ âm thanh WAV, MP3, M4A hoặc WebM",
     );
   }
 
-  const key = `uploads/${userId}/${randomUUID()}.${expected}`;
+  const key = `uploads/${userId}/${randomUUID()}.${kind === "video" && expected === "m4a" ? "mp4" : expected}`;
   const { dest, tmp } = await prepareDest(key);
   try {
     await fs.writeFile(tmp, buf);
@@ -154,6 +160,10 @@ export async function saveUpload(
       if (sec < AUDIO_MIN_SEC || sec > AUDIO_MAX_SEC) {
         throw new AppError("VALIDATION", `Mẫu giọng phải dài từ ${AUDIO_MIN_SEC} đến ${AUDIO_MAX_SEC} giây`);
       }
+    }
+    if (kind === "video") {
+      const sec = await probeDuration(tmp);
+      if (!(sec > 0) || sec > VIDEO_MAX_SEC) throw new AppError("VALIDATION", `Video mẫu tối đa ${VIDEO_MAX_SEC} giây`);
     }
     await fs.rename(tmp, dest);
   } catch (err) {

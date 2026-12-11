@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { AutoTextarea, RatioShape, ToolButton } from "@/components/studio/Composer";
 import { useErrorToast } from "@/components/studio/errors";
 import { PresetCover, PresetGallery } from "@/components/studio/PresetGallery";
@@ -13,7 +13,7 @@ import { Icon } from "@/components/ui/Icon";
 import { MenuItem, Popover } from "@/components/ui/Overlay";
 import { Segmented } from "@/components/ui/Segmented";
 import { useToast } from "@/components/ui/Toast";
-import { formatCredit, isNotFound, postJson, type StoryItem } from "@/lib/api-client";
+import { api, formatCredit, isNotFound, postJson, type StoryItem } from "@/lib/api-client";
 import { useShotQuote, useStoryCatalog } from "./useStoryCatalog";
 
 const IDEAS = ["Một ngày của chú mèo cam ở phố cổ Hội An", "Ra mắt chai nước hoa hổ phách, cảm giác buổi tối", "Hành trình ly cà phê từ hạt đến tay người uống"];
@@ -35,6 +35,27 @@ export function StoryComposer({ initialIdea = "" }: { initialIdea?: string }) {
   const [autoRun, setAutoRun] = useState(false);
   const [gallery, setGallery] = useState<"style" | "camera" | null>(null);
   const [busy, setBusy] = useState(false);
+  // Video mẫu: AI bóc tách từng cảnh (rea-video) rồi viết kịch bản cùng nhịp, góc máy, ánh sáng cho ý tưởng mới.
+  const [reference, setReference] = useState<{ url: string; name: string } | null>(null);
+  const [uploadingRef, setUploadingRef] = useState(false);
+  const refInput = useRef<HTMLInputElement>(null);
+
+  async function uploadReference(file: File) {
+    setUploadingRef(true);
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      form.append("kind", "video");
+      const { url } = await api<{ url: string }>("/api/uploads", { method: "POST", body: form });
+      setReference({ url, name: file.name });
+      toast.success("Đã nhận video mẫu", { body: "AI sẽ bóc tách từng cảnh và làm theo phong cách đó" });
+    } catch (e) {
+      showError(e);
+    } finally {
+      setUploadingRef(false);
+      if (refInput.current) refInput.current.value = "";
+    }
+  }
 
   const total = useShotQuote(cat?.videoModel ?? null, aspect, shotDurationSec, shotCount);
   const maxDur = cat?.plan?.maxDurationSec ?? 5;
@@ -45,7 +66,7 @@ export function StoryComposer({ initialIdea = "" }: { initialIdea?: string }) {
   const ratios = cat?.ratios ?? ["9:16", "16:9", "1:1"];
 
   async function submit() {
-    if (!idea.trim() || busy) return;
+    if (!idea.trim() || busy || uploadingRef) return;
     setBusy(true);
     try {
       const { story } = await postJson<{ story: StoryItem }>("/api/stories", {
@@ -59,6 +80,7 @@ export function StoryComposer({ initialIdea = "" }: { initialIdea?: string }) {
         mode,
         autoRun: autoRun && !blocked,
         autoAssemble,
+        ...(reference ? { reference: { videoUrl: reference.url } } : {}),
       });
       router.push(`/studio/story/${story.id}`);
     } catch (e) {
@@ -127,6 +149,28 @@ export function StoryComposer({ initialIdea = "" }: { initialIdea?: string }) {
             <span className="max-w-28 truncate">{camera?.name ?? "Camera"}</span>
           </ToolButton>
         )}
+        <input
+          ref={refInput}
+          type="file"
+          accept="video/mp4,video/quicktime,video/webm"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) uploadReference(f);
+          }}
+        />
+        {reference ? (
+          <ToolButton onClick={() => setReference(null)} active tip="Bỏ video mẫu">
+            <Icon name="film" size={16} className="text-accent" />
+            <span className="max-w-36 truncate">Theo mẫu: {reference.name}</span>
+            <Icon name="close" size={13} className="text-muted" />
+          </ToolButton>
+        ) : (
+          <ToolButton onClick={() => refInput.current?.click()} disabled={uploadingRef} tip="Tải video mẫu (≤ 90s, ≤ 40MB): AI bắt chước nhịp cắt, góc máy, ánh sáng">
+            {uploadingRef ? <Spinner /> : <Icon name="film" size={16} />}
+            <span>Video mẫu</span>
+          </ToolButton>
+        )}
         <Segmented
           size="sm"
           ariaLabel="Tỷ lệ khung"
@@ -181,7 +225,7 @@ export function StoryComposer({ initialIdea = "" }: { initialIdea?: string }) {
         </div>
         <button
           type="submit"
-          disabled={!idea.trim() || busy}
+          disabled={!idea.trim() || busy || uploadingRef}
           className={cx(
             "press inline-flex h-12 items-center justify-center gap-2 rounded-m2 bg-accent px-6 text-[15px] font-bold text-accent-ink shadow-[0_10px_30px_-10px_rgba(212,255,58,.6)] hover:bg-[#e0ff6b] disabled:bg-white/[.08] disabled:text-muted disabled:shadow-none sm:ml-auto",
           )}

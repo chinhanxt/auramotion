@@ -26,6 +26,7 @@ import { seed } from "../../prisma/seed";
 import { resetDb } from "../helpers/db";
 
 const SAMPLE_MP4 = path.resolve("tests/fixtures/sample.mp4");
+process.env.REA_VIDEO_BIN = path.resolve("tests/fixtures/fake-rea-video.sh");
 const gateway = { order: ["muse", "agy", "codex"] as ("agy" | "codex" | "muse")[], timeoutSec: 5 };
 
 // Mẫu thật Muse chat chính trả (10/11): "shots" thiếu "[", cụt đuôi, kèm chữ thừa.
@@ -270,6 +271,43 @@ describe("story", () => {
     await expect(
       createStory(userId, { idea: "x", aspect: "9:16", shotCount: 2, shotDurationSec: 5, product: { name: "A", points: [], imageUrl: photo } }),
     ).rejects.toMatchObject({ code: "FORBIDDEN" });
+  });
+
+  it("theo video mẫu: rea-video bóc tách cảnh, AI xem khung hình từng cảnh rồi viết kịch bản cùng số cảnh", async () => {
+    const ref = await putFile(SAMPLE_MP4, `uploads/${userId}/ref-1.mp4`);
+    const story = await createStory(userId, { idea: "ly cà phê sữa đá", aspect: "9:16", shotCount: 4, shotDurationSec: 5, reference: { videoUrl: ref } });
+    const seen: { images?: string[]; prompt?: string; system?: string } = {};
+    const plan = JSON.stringify({
+      title: "Cà phê",
+      shots: [
+        { title: "Cận ly", prompt: "close-up of an iced milk coffee glass, slow push in", durationSec: 5 },
+        { title: "Rót sữa", prompt: "wide shot of milk poured into coffee, slow pan left", durationSec: 5 },
+      ],
+    });
+    const agy: ProviderRun = async (args) => {
+      Object.assign(seen, { images: args.images, prompt: args.prompt, system: args.system });
+      for (const f of args.images ?? []) expect((await import("node:fs")).existsSync(f)).toBe(true);
+      return plan;
+    };
+    await planStory(story.id, { setting: { order: ["agy"], timeoutSec: 5 }, runners: { agy } });
+    expect(seen.images).toHaveLength(2);
+    expect(seen.prompt).toContain("Shot 2: 2.5s–6.0s");
+    expect(seen.prompt).toContain("Write exactly 2 shots");
+    expect(seen.system).toContain("STYLE of a reference video");
+    const { story: ready } = await getStory(userId, story.id);
+    expect(ready.status).toBe("READY");
+    expect(ready.shotCount).toBe(2);
+  });
+
+  it("theo video mẫu: chỉ nhận video tự tải lên", async () => {
+    const other = await db.user.create({ data: { email: "ref-other@test.local", name: "o" } });
+    const foreign = await putFile(SAMPLE_MP4, `uploads/${other.id}/ref.mp4`);
+    await expect(
+      createStory(userId, { idea: "x", aspect: "9:16", shotCount: 2, shotDurationSec: 5, reference: { videoUrl: foreign } }),
+    ).rejects.toMatchObject({ code: "VALIDATION" });
+    await expect(
+      createStory(userId, { idea: "x", aspect: "9:16", shotCount: 2, shotDurationSec: 5, reference: { videoUrl: `/media/uploads/${userId}/../x.mp4` } }),
+    ).rejects.toMatchObject({ code: "VALIDATION" });
   });
 
   it("failed shot → FAILED, retry shot → RENDERING with a new job; manual assemble", async () => {
