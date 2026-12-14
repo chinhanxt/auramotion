@@ -268,6 +268,11 @@ describe("admin v2 routes", () => {
     expect(ok.status).toBe(200);
     expect(await getSetting("story")).toMatchObject({ planCost: 1, maxShots: 6, planner: "muse" });
     expect(ok.body.muse_slots.gapSec).toBe(30);
+    // Định tuyến ảnh: sai kiểu bị chặn, đúng thì lưu.
+    expect((await json(call("settings", "PATCH", { image_routing: { museFirst: "yes", fallback: true, fallbackModelId: null } }))).status).toBe(400);
+    const img = await json(call("settings", "PATCH", { image_routing: { museFirst: true, fallback: false, fallbackModelId: null } }));
+    expect(img.status).toBe(200);
+    expect(img.body.image_routing).toEqual({ museFirst: true, fallback: false, fallbackModelId: null });
   });
 
   it("queues: counts, pause/resume (mocked), unknown queue rejected", async () => {

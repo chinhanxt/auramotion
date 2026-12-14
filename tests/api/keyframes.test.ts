@@ -92,6 +92,17 @@ describe("keyframes: 3 ảnh khởi đầu rồi chọn 1 ảnh làm khung đầ
     expect(res.body.jobs).toHaveLength(3);
   });
 
+  it("Muse trước (mặc định): không chọn model thì dùng ảnh Muse dù model khác xếp trước; tắt thì theo thứ tự", async () => {
+    const agy = await db.aiModel.findFirstOrThrow({ where: { provider: "AGY", kind: "IMAGE", enabled: true } });
+    await db.aiModel.update({ where: { id: agy.id }, data: { sort: -1 } });
+    const muse = await call(keyframes.POST, { prompt: "Đôi giày trắng", aspectRatio: "9:16", video: { modelId: videoModelId } });
+    const first = await db.aiModel.findUniqueOrThrow({ where: { id: muse.body.jobs[0].modelId } });
+    expect(first.provider).toBe("MUSE");
+    await setSetting("image_routing", { museFirst: false, fallback: true, fallbackModelId: null });
+    const ordered = await call(keyframesQuote.POST, { aspectRatio: "9:16" });
+    expect(ordered.body.imageModelId).toBe(agy.id);
+  });
+
   it("video không tạo được (thời lượng vượt gói) thì báo lỗi trước, không tạo ảnh", async () => {
     const res = await call(keyframes.POST, { prompt: "x", aspectRatio: "9:16", video: { modelId: videoModelId, durationSec: 10 } });
     expect(res.body.error?.code).toBe("PLAN_DURATION");

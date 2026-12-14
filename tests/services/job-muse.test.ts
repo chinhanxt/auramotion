@@ -150,6 +150,18 @@ describe("job MUSE video: scheduler, progress, media check, region block", () =>
       expect(done.cost.toFixed(2)).toBe(job.cost.toFixed(2));
     }
     expect(fakeAgy.generate).toHaveBeenCalledTimes(2);
+
+    // Model dự phòng admin chọn được dùng; tắt dự phòng thì job ảnh Muse lỗi là FAILED.
+    const chosen = await db.aiModel.findFirstOrThrow({ where: { provider: "AGY", kind: "IMAGE", enabled: true }, orderBy: { sort: "desc" } });
+    await setSetting("image_routing", { museFirst: true, fallback: true, fallbackModelId: chosen.id });
+    const picked = await createJob(user.id, { kind: "image", modelId: imageModel.id, prompt: "a red fox", aspectRatio: "9:16" });
+    await processJob(picked.id, { muse: stub([{ status: "failed", error: "x" }]).muse, pollMs: 1, scheduler: scheduler(), engines: { AGY: fakeAgy } as never });
+    expect(await db.job.findUniqueOrThrow({ where: { id: picked.id } })).toMatchObject({ status: "SUCCEEDED", modelId: chosen.id });
+    await setSetting("image_routing", { museFirst: true, fallback: false, fallbackModelId: null });
+    const off = await createJob(user.id, { kind: "image", modelId: imageModel.id, prompt: "a red fox", aspectRatio: "9:16" });
+    await processJob(off.id, { muse: stub([{ status: "failed", error: "no usable account in pool" }]).muse, pollMs: 1, scheduler: scheduler(), engines: { AGY: fakeAgy } as never });
+    expect(await db.job.findUniqueOrThrow({ where: { id: off.id } })).toMatchObject({ status: "FAILED", error: "no usable account in pool" });
+    expect(fakeAgy.generate).toHaveBeenCalledTimes(3);
   });
 
   it("sendVideoAspect=false omits size and adds a framing hint", async () => {

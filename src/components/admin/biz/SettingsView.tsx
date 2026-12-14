@@ -126,6 +126,37 @@ function StorySettings({ initial, tracks }: { initial: StoryS; tracks: { id: str
   );
 }
 
+type ImageRouting = { museFirst: boolean; fallback: boolean; fallbackModelId: string | null };
+
+function ImageRoutingSettings({ initial, models }: { initial: ImageRouting; models: { id: string; name: string }[] }) {
+  const { run, isBusy } = useAction();
+  const { draft, set, dirty, reset, commit } = useDraft(initial);
+  async function save() {
+    if (await run("img", () => patch({ image_routing: draft }), { success: "Đã lưu định tuyến ảnh" })) commit(draft);
+  }
+  return (
+    <Panel title="Định tuyến ảnh" icon="image">
+      <div className="space-y-3">
+        <Switch checked={draft.museFirst} onChange={(v) => set("museFirst", v)} label="Muse trước" hint="Chế độ 3 ảnh trước dùng model ảnh Muse" />
+        <Switch checked={draft.fallback} onChange={(v) => set("fallback", v)} label="Muse lỗi thì chạy lại bằng model khác" hint="Giữ nguyên giá đã tính" />
+        {draft.fallback && (
+          <FieldRow label="Model dự phòng">
+            <Select inputSize="sm" value={draft.fallbackModelId ?? ""} onChange={(e) => set("fallbackModelId", e.target.value || null)}>
+              <option value="">Tự chọn (Google đầu tiên hợp tỷ lệ)</option>
+              {models.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name}
+                </option>
+              ))}
+            </Select>
+          </FieldRow>
+        )}
+        <SaveBar dirty={dirty} busy={isBusy("img")} onSave={save} onReset={reset} />
+      </div>
+    </Panel>
+  );
+}
+
 function CreditPacks({ initial }: { initial: Pack[] }) {
   const { run, isBusy } = useAction();
   const toast = useToast();
@@ -197,6 +228,8 @@ export function SettingsView({
   museSlots,
   gateway,
   tracks,
+  imageRouting,
+  imageModels,
 }: {
   maintenance: boolean;
   promptWriter: { provider: "agy" | "codex"; model: string };
@@ -205,6 +238,8 @@ export function SettingsView({
   museSlots: { image: number; video: number; chat: number; gapSec: number } | null;
   gateway: { order: Provider[]; timeoutSec: number } | null;
   tracks: { id: string; name: string }[];
+  imageRouting: ImageRouting;
+  imageModels: { id: string; name: string }[];
 }) {
   return (
     <>
@@ -214,6 +249,7 @@ export function SettingsView({
           <Maintenance initial={maintenance} />
           <QrUploader />
           <PromptWriter initial={promptWriter} />
+          <ImageRoutingSettings initial={imageRouting} models={imageModels} />
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
             <LinkCard
               href="/admin/muse"

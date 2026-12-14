@@ -285,7 +285,7 @@ export function Workspace({ kind, fromJobId, initialPrompt, initialFrame }: { ki
         const res = pickQuote
           ? await postJson<{ cost: number }>(
               "/api/jobs/keyframes/quote",
-              { aspectRatio, ...(readModel("image") ? { imageModelId: readModel("image") } : {}) },
+              { aspectRatio },
               controller.signal,
             )
           : await postJson<{ cost: number }>("/api/jobs/quote", params, controller.signal);
@@ -358,7 +358,7 @@ export function Workspace({ kind, fromJobId, initialPrompt, initialFrame }: { ki
       const res = await postJson<{ group: string; jobs: JobItem[] }>("/api/jobs/keyframes", {
         prompt: raw,
         aspectRatio,
-        ...(readModel("image") ? { imageModelId: readModel("image") } : {}),
+        // Model ảnh do admin định tuyến (mặc định Muse trước, lỗi thì agy).
         ...(autoWrite ? { autoWrite: true } : {}),
         video: { modelId, durationSec },
       });

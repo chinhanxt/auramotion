@@ -356,12 +356,22 @@ export const keyframesSchema = z.object({
 export type KeyframesInput = z.infer<typeof keyframesSchema>;
 
 // Model ảnh cho 3 ảnh khởi đầu: model người dùng chọn (nếu hợp gói + tỷ lệ), không thì model ảnh đầu tiên dùng được.
+// Định tuyến ảnh (admin › Cài đặt): 3 ảnh dùng Muse trước; ảnh Muse lỗi thì chạy lại bằng model khác (trống = agy đầu tiên hợp tỷ lệ).
+export type ImageRouting = { museFirst: boolean; fallback: boolean; fallbackModelId: string | null };
+export const DEFAULT_IMAGE_ROUTING: ImageRouting = { museFirst: true, fallback: true, fallbackModelId: null };
+
+export async function getImageRouting(): Promise<ImageRouting> {
+  const raw = await getSetting<Partial<ImageRouting>>("image_routing").catch(() => null);
+  return { ...DEFAULT_IMAGE_ROUTING, ...(raw ?? {}) };
+}
+
 async function keyframeModel(plan: Plan, aspectRatio: string, preferredId?: string): Promise<AiModel> {
   const fits = (m: AiModel) =>
     m.enabled && m.kind === "IMAGE" && m.minPlanRank <= plan.rank && (((m.options ?? {}) as { aspectRatios?: string[] }).aspectRatios ?? []).includes(aspectRatio);
   const preferred = preferredId ? await db.aiModel.findUnique({ where: { id: preferredId } }) : null;
   if (preferred && fits(preferred)) return preferred;
-  const list = await db.aiModel.findMany({ where: { enabled: true, kind: "IMAGE", minPlanRank: { lte: plan.rank } }, orderBy: { sort: "asc" } });
+  const list = await db.aiModel.findMany({ where: { enabled: true, kind: "IMAGE", minPlanRank: { lte: plan.rank } }, orderBy: [{ sort: "asc" }, { id: "asc" }] });
+  if ((await getImageRouting()).museFirst) list.sort((a, b) => Number(a.provider !== "MUSE") - Number(b.provider !== "MUSE"));
   const found = list.find(fits);
   if (!found) throw new AppError("NOT_FOUND", "Chưa có model ảnh nào dùng được cho tỷ lệ này");
   return found;
@@ -722,13 +732,18 @@ async function runMuse(job: Job & { model: { engineModel: string; options?: unkn
   if (fallback && !(await museImageFallback(job, fallback, deps))) await failJob(job.id, fallback);
 }
 
-// Tạo ảnh ưu tiên Muse, Muse lỗi (hết phiên, pool trống, task lỗi, không có ảnh) thì chuyển job sang model ảnh agy
-// cùng tỷ lệ và chạy lại ngay; giữ nguyên giá đã giữ. Không có model agy phù hợp hoặc job đã bị hủy: trả false.
+// Ảnh Muse lỗi (hết phiên, pool trống, task lỗi, không có ảnh) thì chuyển job sang model dự phòng (image_routing)
+// cùng tỷ lệ và chạy lại ngay; giữ nguyên giá đã giữ. Tắt dự phòng, không có model phù hợp hoặc job đã bị hủy: trả false.
 async function museImageFallback(job: Job, code: string, deps: ProcessDeps): Promise<boolean> {
   const p = generationParamsSchema.parse(job.params);
-  if (p.kind !== "image") return false;
-  const models = await db.aiModel.findMany({ where: { provider: "AGY", kind: "IMAGE", enabled: true }, orderBy: { sort: "asc" } });
-  const agy = models.find((m) => (((m.options ?? {}) as { aspectRatios?: string[] }).aspectRatios ?? []).includes(p.aspectRatio));
+  const routing = await getImageRouting();
+  if (p.kind !== "image" || !routing.fallback) return false;
+  const fits = (m: AiModel) => m.enabled && m.kind === "IMAGE" && m.provider !== "MUSE" && m.provider !== "LOCAL" && (((m.options ?? {}) as { aspectRatios?: string[] }).aspectRatios ?? []).includes(p.aspectRatio);
+  const chosen = routing.fallbackModelId ? await db.aiModel.findUnique({ where: { id: routing.fallbackModelId } }) : null;
+  const agy =
+    chosen && fits(chosen)
+      ? chosen
+      : (await db.aiModel.findMany({ where: { provider: "AGY", kind: "IMAGE", enabled: true }, orderBy: [{ sort: "asc" }, { id: "asc" }] })).find(fits);
   if (!agy) return false;
   const moved = await db.job.updateMany({
     where: { id: job.id, status: "RUNNING" },

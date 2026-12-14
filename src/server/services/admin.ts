@@ -800,12 +800,13 @@ export const settingsSchema = z
     muse_slots: museSlotsSchema,
     story: storySettingSchema,
     ai_gateway: gatewaySettingSchema,
+    image_routing: z.object({ museFirst: z.boolean(), fallback: z.boolean(), fallbackModelId: z.string().min(1).nullable() }),
   })
   .partial();
 
 export type AdminSettings = Required<z.infer<typeof settingsSchema>>;
 
-const SETTING_KEYS = ["maintenance", "voice_line_cost", "credit_packs", "prompt_writer", "muse_slots", "story", "ai_gateway"] as const;
+const SETTING_KEYS = ["maintenance", "voice_line_cost", "credit_packs", "prompt_writer", "muse_slots", "story", "ai_gateway", "image_routing"] as const;
 
 export async function getAdminSettings(): Promise<AdminSettings> {
   const values = await Promise.all(SETTING_KEYS.map((k) => getSetting<unknown>(k).catch(() => null)));
