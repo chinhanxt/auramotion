@@ -136,49 +136,70 @@ function imagePrompt(req: MediaRequest, refPath: string | null): string {
 
 // Tạo 1 ảnh bằng agent `imagegen` (chỉ có tool generate_image). Ảnh chép ra os.tmpdir()/aura-out-* trước khi
 // runCli xóa thư mục tạm; finishJob xóa file đó sau khi lưu vào storage.
+async function agyImageOnce(req: MediaRequest, signal?: AbortSignal): Promise<{ files: string[] }> {
+  // Làm tròn xuống giây: hệ file có mtime thô vẫn không bỏ sót ảnh vừa tạo.
+  const startedMs = Math.floor(Date.now() / 1000) * 1000;
+  const refName = req.inputPath ? `ref-1${path.extname(req.inputPath).toLowerCase() || ".png"}` : null;
+  const { result } = await runCli({
+    bin: agyBin(),
+    lock: cliLock("agy"),
+    args: (dir) => [
+      ...agyStateArgs(dir),
+      "-p",
+      imagePrompt(req, refName && path.join(dir, refName)),
+      "--model",
+      req.engineModel,
+      "--agent",
+      "imagegen",
+      "--dangerously-skip-permissions",
+      "--output-format",
+      "json",
+      "--print-timeout",
+      "480s",
+    ],
+    timeoutMs: IMAGE_TIMEOUT_MS,
+    signal,
+    setup: async (dir) => {
+      await setupAgyWorkspace(dir, { imagegen: IMAGEGEN_AGENT });
+      if (req.inputPath && refName) await copyFile(req.inputPath, path.join(dir, refName));
+    },
+    collect: async (dir, stdout) => {
+      const image = await findImage(dir, startedMs);
+      if (image) {
+        const out = path.join(os.tmpdir(), `aura-out-${randomUUID()}${path.extname(image).toLowerCase()}`);
+        await copyFile(image, out);
+        return out;
+      }
+      const answer = parseAgyOutput(stdout).trim().slice(0, 300);
+      const said = answer ? ` Google trả: «${answer}»` : " Google không trả lời gì.";
+      if (REFUSAL_TEXT.test(answer)) throw new EngineError("REFUSED", `Công cụ ảnh từ chối tạo ảnh này.${said}`);
+      // Tài khoản agy hết lượt ảnh (429 / exhausted capacity): báo QUOTA ngay, không thử lại vô ích.
+      if (QUOTA_TEXT.test(answer)) throw new EngineError("QUOTA", `Google hết lượt tạo ảnh.${said}`);
+      throw new EngineError("NO_IMAGE", `Google chạy xong nhưng không có ảnh.${said}`, true);
+    },
+  });
+  return { files: [result] };
+}
+
 export const agyImage: FileEngine = {
   async generate(req, signal) {
-    // Làm tròn xuống giây: hệ file có mtime thô vẫn không bỏ sót ảnh vừa tạo.
-    const startedMs = Math.floor(Date.now() / 1000) * 1000;
-    const refName = req.inputPath ? `ref-1${path.extname(req.inputPath).toLowerCase() || ".png"}` : null;
-    const { result } = await runCli({
-      bin: agyBin(),
-      lock: cliLock("agy"),
-      args: (dir) => [
-        ...agyStateArgs(dir),
-        "-p",
-        imagePrompt(req, refName && path.join(dir, refName)),
-        "--model",
-        req.engineModel,
-        "--agent",
-        "imagegen",
-        "--dangerously-skip-permissions",
-        "--output-format",
-        "json",
-        "--print-timeout",
-        "480s",
-      ],
-      timeoutMs: IMAGE_TIMEOUT_MS,
-      signal,
-      setup: async (dir) => {
-        await setupAgyWorkspace(dir, { imagegen: IMAGEGEN_AGENT });
-        if (req.inputPath && refName) await copyFile(req.inputPath, path.join(dir, refName));
-      },
-      collect: async (dir, stdout) => {
-        const image = await findImage(dir, startedMs);
-        if (image) {
-          const out = path.join(os.tmpdir(), `aura-out-${randomUUID()}${path.extname(image).toLowerCase()}`);
-          await copyFile(image, out);
-          return out;
-        }
-        const answer = parseAgyOutput(stdout).trim().slice(0, 300);
-        const said = answer ? ` Google trả: «${answer}»` : " Google không trả lời gì.";
-        if (REFUSAL_TEXT.test(answer)) throw new EngineError("REFUSED", `Công cụ ảnh từ chối tạo ảnh này.${said}`);
-        // Tài khoản agy hết lượt ảnh (429 / exhausted capacity): báo QUOTA ngay, không thử lại vô ích.
-        if (QUOTA_TEXT.test(answer)) throw new EngineError("QUOTA", `Google hết lượt tạo ảnh.${said}`);
-        throw new EngineError("NO_IMAGE", `Google chạy xong nhưng không có ảnh.${said}`, true);
-      },
-    });
-    return { files: [result] };
+    try {
+      return await agyImageOnce(req, signal);
+    } catch (err) {
+      // Hết quota (tool báo 429 hoặc agy thoát "Individual quota reached"): đổi sang tài khoản còn quota rồi thử lại 1 lần.
+      // Chỉ khi AGY_AUTO_SWITCH=1 (máy chủ) để máy dev / test không đổi tài khoản agy thật.
+      if (process.env.AGY_AUTO_SWITCH !== "1" || signal?.aborted || !QUOTA_TEXT.test((err as Error).message ?? "")) throw err;
+      const { switchAgyAccount } = await import("@/server/ai/agy/accounts");
+      const switched = await switchAgyAccount({ auto: true }).then(
+        (r) => r.switched,
+        (e: Error) => {
+          console.warn(`[agy] không đổi được tài khoản: ${e.message}`);
+          return false;
+        },
+      );
+      if (!switched) throw err;
+      console.warn("[agy] ảnh hết quota, đã đổi tài khoản agy, thử lại 1 lần");
+      return agyImageOnce(req, signal);
+    }
   },
 };

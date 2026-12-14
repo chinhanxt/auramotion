@@ -55,3 +55,7 @@ def switch_to_account(account, restart_ide=False, is_interactive=True, notify_de
         a["active"] = a["email"] == account["email"]
     save_accounts(accounts)
     return True
+
+
+def refresh_google_token(refresh_token_str):
+    return {"access_token": "ya29.FAKEACCESS-" + refresh_token_str[-6:], "expires_in": 3599}

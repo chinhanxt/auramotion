@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -7,7 +7,7 @@ import { getFileEngine } from "@/server/engines";
 import { agyImage } from "@/server/engines/agy";
 import type { MediaRequest } from "@/server/engines/types";
 
-const ENV_KEYS = ["AGY_BIN", "AGY_HOME", "FAKE_LOG", "FAKE_NO_IMAGE", "FAKE_QUOTA"] as const;
+const ENV_KEYS = ["AGY_BIN", "AGY_HOME", "AGY_AUTO_SWITCH", "AGY_SWITCHER_DIR", "FAKE_LOG", "FAKE_NO_IMAGE", "FAKE_QUOTA"] as const;
 const saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
 
 let scratch: string;
@@ -101,5 +101,24 @@ describe("agyImage", () => {
   it("agyImage hết lượt (429) báo QUOTA, không thử lại", async () => {
     process.env.FAKE_QUOTA = "1";
     await expect(agyImage.generate(req)).rejects.toMatchObject({ code: "QUOTA", retryable: false });
+  });
+
+  it("AGY_AUTO_SWITCH=1: hết lượt → đổi sang tài khoản còn quota, ghi token vào AGY_HOME, thử lại đúng 1 lần", async () => {
+    const sw = path.join(scratch, "switcher");
+    await cp(path.resolve("tests/fixtures/fake-switcher"), sw, { recursive: true });
+    await writeFile(
+      path.join(sw, "accounts.json"),
+      JSON.stringify([
+        { id: "a@test.local", email: "a@test.local", refreshToken: "1//0gAAAAAA" },
+        { id: "b@test.local", email: "b@test.local", refreshToken: "1//0gBBBBBB", active: true },
+      ]),
+    );
+    process.env.AGY_SWITCHER_DIR = sw;
+    process.env.AGY_AUTO_SWITCH = "1";
+    process.env.FAKE_QUOTA = "1";
+    await expect(agyImage.generate(req)).rejects.toMatchObject({ code: "QUOTA" });
+    expect((await readFile(log, "utf8")).match(/^agent=imagegen$/gm)).toHaveLength(2);
+    const tok = JSON.parse(await readFile(path.join(process.env.AGY_HOME!, "antigravity-oauth-token"), "utf8"));
+    expect(tok.id_token_email).toBe("a@test.local");
   });
 });

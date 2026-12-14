@@ -19,6 +19,7 @@ function bridgeEnv(): NodeJS.ProcessEnv {
   const env = {} as NodeJS.ProcessEnv;
   for (const k of ENV_KEYS) if (process.env[k] !== undefined) env[k] = process.env[k];
   env.AGY_SWITCHER_DIR = switcherDir();
+  if (process.env.AGY_HOME) env.AGY_HOME = process.env.AGY_HOME;
   env.PYTHONIOENCODING = "utf-8";
   return env;
 }

@@ -190,6 +190,47 @@ def best_account(results):
     )[0]
 
 
+def home_token_file():
+    """Máy chủ chạy agy kiểu token-tệp: AGY_HOME/antigravity-oauth-token (ACP và job agy chép từ đây)."""
+    home = os.environ.get("AGY_HOME")
+    return os.path.join(home, "antigravity-oauth-token") if home else None
+
+
+def home_token_email():
+    path = home_token_file()
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f).get("id_token_email") or ""
+    except (OSError, ValueError, TypeError):
+        return ""
+
+
+def write_home_token(sw, acc):
+    """Ghi token của tài khoản vào AGY_HOME (mode 600, ghi tạm rồi đổi tên) để agy trên máy chủ dùng tài khoản mới."""
+    path = home_token_file()
+    res = sw.refresh_google_token(acc.get("refreshToken"))
+    expires_in = int(res.get("expires_in", 3600))
+    expiry = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() + expires_in)) + time.strftime("%z")
+    expiry = expiry[:-2] + ":" + expiry[-2:]
+    data = {
+        "auth_method": "consumer",
+        "token": {
+            "access_token": res["access_token"],
+            "token_type": "Bearer",
+            "refresh_token": acc.get("refreshToken"),
+            "expiry": expiry,
+            "expires_in": expires_in,
+        },
+        "id_token_email": acc.get("email"),
+    }
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    tmp = f"{path}.tmp-{os.getpid()}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+    os.replace(tmp, path)
+
+
 def cmd_switch(sw, args):
     if not args:
         fail("Thiếu id tài khoản")
@@ -208,6 +249,11 @@ def cmd_switch(sw, args):
             if not acc:
                 fail(f"Không tìm thấy tài khoản {target}")
         ok = sw.switch_to_account(acc, restart_ide=False, is_interactive=False, notify_desktop=False)
+        if ok and home_token_file():
+            try:
+                write_home_token(sw, acc)
+            except Exception as e:  # noqa: BLE001
+                fail(f"Không ghi được token agy cho {acc.get('email')}: {e}")
     if not ok:
         fail(f"Không chuyển được sang {acc.get('email')}: token hỏng, cần đăng nhập lại")
     emit({"ok": True, "switched": True, "account": public_account(acc)})
@@ -365,6 +411,9 @@ def main():
         if cmd == "status" and not os.path.isfile(os.path.join(SWITCHER_DIR, "switcher.py")):
             cmd_status_solo()
         sw = load_switcher()
+        if home_token_file():
+            # Máy chủ không có keyring/IDE: tài khoản đang dùng là tài khoản trong tệp token AGY_HOME.
+            sw.get_active_account_email = home_token_email
         if cmd == "status":
             cmd_status(sw)
         elif cmd == "auth-url":

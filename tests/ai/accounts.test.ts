@@ -1,4 +1,4 @@
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -19,7 +19,7 @@ import {
 import { getAiRoles } from "@/server/ai/roles";
 import { resetDb } from "../helpers/db";
 
-const KEYS = ["AGY_SWITCHER_DIR", "AGY_PROXY_PORT", "AURA_DATA_DIR", "CODEX_PROFILES_DIR", "CODEX_HOME"] as const;
+const KEYS = ["AGY_SWITCHER_DIR", "AGY_HOME", "AGY_PROXY_PORT", "AURA_DATA_DIR", "CODEX_PROFILES_DIR", "CODEX_HOME"] as const;
 const saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]));
 let dir: string;
 let sw: string;
@@ -107,6 +107,21 @@ describe("agy switcher bridge + codex profiles", () => {
     await expect(switchAgyAccount({ id: "nobody@test.local" })).rejects.toMatchObject({ code: "AGY_SWITCHER" });
     expect(await removeAgyAccount("c@test.local")).toEqual({ removed: true });
     expect(await removeAgyAccount("c@test.local")).toEqual({ removed: false });
+  });
+
+  it("AGY_HOME (server token-file mode): switch writes the account token there (600); active = token file email", async () => {
+    process.env.AGY_HOME = path.join(dir, "agy-home");
+    try {
+      expect(await switchAgyAccount({ id: "b@test.local" })).toMatchObject({ switched: true });
+      const file = path.join(process.env.AGY_HOME, "antigravity-oauth-token");
+      const tok = JSON.parse(await readFile(file, "utf8"));
+      expect(tok).toMatchObject({ auth_method: "consumer", id_token_email: "b@test.local", token: { refresh_token: "1//0gOTHERSECRET", token_type: "Bearer", expires_in: 3599 } });
+      expect(tok.token.access_token).toMatch(/^ya29\.FAKEACCESS/);
+      expect(tok.token.expiry).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$/);
+      expect((await stat(file)).mode & 0o777).toBe(0o600);
+    } finally {
+      delete process.env.AGY_HOME;
+    }
   });
 
   it("proxy on/off: own port + pid file in data/, saved in ai_roles; owner ports refused", async () => {
