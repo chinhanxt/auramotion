@@ -7,7 +7,7 @@ import { redis } from "@/lib/redis";
 import { AcpAgent } from "@/server/ai/acp/agent";
 import { AgentPool } from "@/server/ai/acp/pool";
 import { acpModels, acpStatus, acpText, restartAcp, stopAcp } from "@/server/ai/acp/runtime";
-import { aiText, clearCooldown, getCooldowns } from "@/server/ai/gateway";
+import { aiText, clearCooldown, getCooldowns, quotaCooldownSec } from "@/server/ai/gateway";
 import { aiRolesSchema } from "@/server/ai/roles";
 
 const FAKE_ACP = path.resolve("tests/fixtures/fake-acp.mjs");
@@ -80,6 +80,12 @@ describe("agy ACP pool", () => {
   it("unknown model falls back to the next model in the list", async () => {
     const r = await acpText({ text: "a", model: "no-such-model", fallbackModels: ["gemini-4-hydrogen-low"], timeoutMs: 10_000 });
     expect(r.model).toBe("gemini-4-hydrogen-low");
+  });
+
+  it("empty reply with only an agy warning line: error carries the warning so quota cooldown applies", async () => {
+    const err = await acpText({ text: "[[warn]]", model: "gemini-4-hydrogen-low", timeoutMs: 10_000 }).catch((e: Error) => e);
+    expect((err as Error).message).toMatch(/bị bộ lọc chặn\): ⚠ Individual quota reached\. Resets in 2h3m4s\./);
+    expect(quotaCooldownSec((err as Error).message)).toBe(1800);
   });
 
   it("abort cancels the running prompt", async () => {

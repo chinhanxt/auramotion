@@ -218,7 +218,10 @@ export async function acpText(args: {
     const r = await lease.agent.prompt(lease.sessionId, blocks, undefined, args.timeoutMs);
     if (args.signal?.aborted) throw new EngineError("CANCELED", "Đã hủy");
     if (r.stopReason === "cancelled") throw new EngineError("CANCELED", "Google ACP đã hủy lượt");
-    if (!r.text.trim()) throw new EngineError("AGY_FAILED", `Google ACP trả rỗng (${r.stopReason}${r.agyBlocked ? ", bị bộ lọc chặn" : ""})`);
+    if (!r.text.trim()) {
+      // Chữ cảnh báo của agy (vd "Individual quota reached … Resets in 136h") nằm trong lỗi để gateway tạm nghỉ đúng hạn.
+      throw new EngineError("AGY_FAILED", `Google ACP trả rỗng (${r.stopReason}${r.agyBlocked ? ", bị bộ lọc chặn" : ""})${r.agyNotes ? `: ${r.agyNotes}` : ""}`);
+    }
     return { text: r.text, model: lease.model, breakdown: { startMs: t1 - t0, sessionMs: t2 - t1, modelMs: Date.now() - t2 } };
   } catch (err) {
     throw toEngineError(err);

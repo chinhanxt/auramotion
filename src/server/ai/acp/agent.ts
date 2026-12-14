@@ -15,7 +15,16 @@ export type AgentOptions = {
   /** Thư mục `<gemini_dir>/antigravity-cli`: xoá dữ liệu phiên ở đây khi đóng phiên. */
   dataDir?: string;
 };
-export type PromptResult = { text: string; stopReason: string; usage?: Usage; deniedTools: number; toolsRan: number; agyBlocked: number };
+export type PromptResult = {
+  text: string;
+  stopReason: string;
+  usage?: Usage;
+  deniedTools: number;
+  toolsRan: number;
+  agyBlocked: number;
+  // Chữ các dòng cảnh báo đã loại (vd hết quota): chỉ để ghi lỗi, không tới người dùng.
+  agyNotes?: string;
+};
 export type ModelInfo = { id: string; name: string };
 type Collector = {
   text: string;
@@ -26,6 +35,7 @@ type Collector = {
   mid: boolean; // dòng đang chạy đã phát một phần ra ngoài
   blanks: string; // dòng trống đang chờ (bỏ nếu đầu/cuối câu)
   blocked: number; // số dòng cảnh báo của agy đã loại
+  notes: string[]; // chữ các dòng cảnh báo đó (tối đa 3)
 };
 
 /** agy đôi khi trả chữ cảnh báo của bộ lọc an toàn thay cho câu trả lời; những dòng này không bao giờ được tới người dùng. */
@@ -37,6 +47,10 @@ const couldBeBlock = (partial: string): boolean => {
   const t = partial.trimStart();
   return t === "" || t === "…" || isBlockLine(partial) || BLOCK_START.some((p) => p.startsWith(t));
 };
+function block(c: Collector, line: string): void {
+  c.blocked++;
+  if (c.notes.length < 3) c.notes.push(line.trim().slice(0, 300));
+}
 function emit(c: Collector, x: string): void {
   if (!x) return;
   const d = (c.text ? c.blanks : "") + x;
@@ -57,13 +71,13 @@ function feed(c: Collector, chunk: string, final = false): void {
   for (let i = s.indexOf("\n"); i >= 0; i = s.indexOf("\n")) {
     const line = s.slice(0, i + 1);
     s = s.slice(i + 1);
-    if (isBlockLine(line)) c.blocked++;
+    if (isBlockLine(line)) block(c, line);
     else if (!line.trim()) c.blanks += line;
     else emit(c, line);
   }
   if (!s) return;
   if (final) {
-    if (isBlockLine(s)) c.blocked++;
+    if (isBlockLine(s)) block(c, s);
     else if (s.trim()) emit(c, s);
   } else if (couldBeBlock(s)) c.hold = s;
   else {
@@ -192,7 +206,7 @@ export class AcpAgent extends EventEmitter {
   async prompt(sessionId: string, blocks: ContentPart[], onDelta?: (t: string) => void, timeoutMs = 120000): Promise<PromptResult> {
     const peer = this.need();
     if (this.collectors.has(sessionId)) throw new RpcError(-32002, "Phiên đang bận");
-    const c: Collector = { text: "", denied: 0, tools: new Map(), onDelta, hold: "", mid: false, blanks: "", blocked: 0 };
+    const c: Collector = { text: "", denied: 0, tools: new Map(), onDelta, hold: "", mid: false, blanks: "", blocked: 0, notes: [] };
     this.collectors.set(sessionId, c);
     this.active++;
     let timer: NodeJS.Timeout | undefined;
@@ -244,6 +258,7 @@ export class AcpAgent extends EventEmitter {
         stopReason: res.stopReason,
         deniedTools: c.denied,
         agyBlocked: c.blocked,
+        ...(c.notes.length ? { agyNotes: c.notes.join(" | ") } : {}),
         toolsRan: [...c.tools.values()].filter((s) => s === "completed").length,
         usage: u ? { inputTokens: u.inputTokens, outputTokens: u.outputTokens, cachedReadTokens: u.cachedReadTokens } : undefined,
       };

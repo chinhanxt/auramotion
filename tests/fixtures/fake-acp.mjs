@@ -60,6 +60,10 @@ async function prompt(id, p) {
   if (s.cancelled) return send({ id, result: { stopReason: "cancelled" } });
   if (text.includes("[[crash]]")) process.exit(3);
   if (text.includes("[[quota]]")) return send({ id, error: { code: -32000, message: "You have exhausted your capacity on this model. Resets in 1h2m3s" } });
+  if (text.includes("[[warn]]")) {
+    send({ method: "session/update", params: { sessionId: p.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "⚠ Individual quota reached. Resets in 2h3m4s.\n" } } } });
+    return send({ id, result: { stopReason: "end_turn" } });
+  }
   const out = JSON.stringify({ prompt: `acp:${s.model}:${text.length}` });
   for (const part of [out.slice(0, 5), out.slice(5)]) {
     send({ method: "session/update", params: { sessionId: p.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: part } } } });
