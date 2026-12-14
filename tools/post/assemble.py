@@ -161,7 +161,9 @@ def assemble(spec: dict) -> dict:
         if voice_wav:
             inputs += ["-i", str(voice_wav)]
             ms = int(VOICE_DELAY * 1000)
-            fa.append(f"[1:a]aresample=48000,aformat=channel_layouts=stereo,adelay={ms}|{ms},apad,asplit=2[vo][sc]")
+            # Chỉ tách nhánh [sc] khi có nhạc để nén sidechain: nhánh apad vô hạn vào anullsink làm ffmpeg không bao giờ dừng.
+            split = ",asplit=2[vo][sc]" if (spec.get("music") or {}).get("src") else "[vo]"
+            fa.append(f"[1:a]aresample=48000,aformat=channel_layouts=stereo,adelay={ms}|{ms},apad{split}")
             mix.append("[vo]")
         music = spec.get("music") or {}
         if music.get("src"):
@@ -174,8 +176,6 @@ def assemble(spec: dict) -> dict:
             else:
                 fa.append(f"{chain}[md]")
             mix.append("[md]")
-        elif voice_wav:
-            fa.append("[sc]anullsink")
 
         vf = f"[0:v]tpad=stop_mode=clone:stop_duration={max(total - video_len, 0) + 0.1:.3f},trim=0:{total:.3f},setpts=PTS-STARTPTS"
         if spec.get("subtitles") and segments:
