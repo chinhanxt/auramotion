@@ -203,7 +203,8 @@ describe("job", () => {
     expect(await balance()).toEqual({ available: "18.00", held: "0.00" });
   });
 
-  it("processJob muse failure refunds", async () => {
+  it("processJob muse failure refunds (không có model ảnh agy để chạy thay)", async () => {
+    await db.aiModel.updateMany({ where: { provider: "AGY", kind: "IMAGE" }, data: { enabled: false } });
     const job = await createJob(userId, imageParams());
     const stub = stubMuse([{ status: "failed", error: "upstream refused" }]);
     await processJob(job.id, { muse: stub.muse, pollMs: 1 });

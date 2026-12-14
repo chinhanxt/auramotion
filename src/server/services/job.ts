@@ -655,7 +655,10 @@ async function runMuse(job: Job & { model: { engineModel: string; options?: unkn
       });
     } catch (err) {
       await scheduler.release(lease);
-      if (isFatal(err)) return failMuse(job, kind, err.code, err.message);
+      if (isFatal(err)) {
+        if (kind === "image" && (await museImageFallback(job, err.code, deps))) return;
+        return failMuse(job, kind, err.code, err.message);
+      }
       await release(job.id);
       throw err;
     }
@@ -667,6 +670,8 @@ async function runMuse(job: Job & { model: { engineModel: string; options?: unkn
   }
 
   const stop = scheduler.hold(lease);
+  // Ảnh Muse lỗi: thả slot Muse trước rồi mới chạy lại bằng agy (ngoài vòng poll).
+  let fallback: string | null = null;
   let lastProgress = job.progress;
   let lastWrite = 0;
   try {
@@ -677,17 +682,30 @@ async function runMuse(job: Job & { model: { engineModel: string; options?: unkn
       try {
         task = await muse.getTask(kind, taskId);
       } catch (err) {
-        if (isFatal(err)) return await failMuse(job, kind, err.code, err.message);
+        if (isFatal(err)) {
+          if (kind === "image") {
+            fallback = err.code;
+            break;
+          }
+          return await failMuse(job, kind, err.code, err.message);
+        }
         await sleep(pollMs);
         continue;
       }
       if (task.status === "succeeded") {
-        if (task.urls.length === 0) return await failJob(job.id, "NO_RESULT");
-        return await finishJob(job.id, task.urls.map((url) => ({ url })), muse.authHeaders);
+        if (task.urls.length > 0) return await finishJob(job.id, task.urls.map((url) => ({ url })), muse.authHeaders);
+        if (kind !== "image") return await failJob(job.id, "NO_RESULT");
+        fallback = "NO_RESULT";
+        break;
       }
       if (task.status === "failed" || task.status === "cancelled") {
-        if (task.errorCode === "REGION_BLOCKED") return await failMuse(job, kind, "REGION_BLOCKED", task.error);
-        return await failJob(job.id, task.error ?? `MUSE_${task.status.toUpperCase()}`);
+        const code = task.errorCode === "REGION_BLOCKED" ? "REGION_BLOCKED" : (task.error ?? `MUSE_${task.status.toUpperCase()}`);
+        if (kind === "image") {
+          fallback = code;
+          break;
+        }
+        if (code === "REGION_BLOCKED") return await failMuse(job, kind, "REGION_BLOCKED", task.error);
+        return await failJob(job.id, code);
       }
       const progress = Math.min(99, Math.max(0, task.progress ?? 0));
       if (progress !== lastProgress && Date.now() - lastWrite >= PROGRESS_WRITE_MS) {
@@ -701,6 +719,26 @@ async function runMuse(job: Job & { model: { engineModel: string; options?: unkn
   } finally {
     await stop();
   }
+  if (fallback && !(await museImageFallback(job, fallback, deps))) await failJob(job.id, fallback);
+}
+
+// Tạo ảnh ưu tiên Muse, Muse lỗi (hết phiên, pool trống, task lỗi, không có ảnh) thì chuyển job sang model ảnh agy
+// cùng tỷ lệ và chạy lại ngay; giữ nguyên giá đã giữ. Không có model agy phù hợp hoặc job đã bị hủy: trả false.
+async function museImageFallback(job: Job, code: string, deps: ProcessDeps): Promise<boolean> {
+  const p = generationParamsSchema.parse(job.params);
+  if (p.kind !== "image") return false;
+  const models = await db.aiModel.findMany({ where: { provider: "AGY", kind: "IMAGE", enabled: true }, orderBy: { sort: "asc" } });
+  const agy = models.find((m) => (((m.options ?? {}) as { aspectRatios?: string[] }).aspectRatios ?? []).includes(p.aspectRatio));
+  if (!agy) return false;
+  const moved = await db.job.updateMany({
+    where: { id: job.id, status: "RUNNING" },
+    data: { modelId: agy.id, museTaskId: null, status: "PENDING", startedAt: null, progress: 0 },
+  });
+  if (moved.count === 0) return false;
+  console.warn(`[job] ${job.id} ảnh Muse lỗi ${code.slice(0, 120)} → chạy lại bằng ${agy.name}`);
+  const next = await db.job.findUniqueOrThrow({ where: { id: job.id }, include: { model: true } });
+  await runFileEngine(next, deps);
+  return true;
 }
 
 // Job không còn RUNNING (sweeper đánh TIMEOUT, bị hủy…) thì abort để runCli kill lệnh đang chạy.

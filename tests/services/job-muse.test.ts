@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import os from "node:os";
 import path from "node:path";
 import type { User } from "@prisma/client";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,7 +11,7 @@ import { redis } from "@/lib/redis";
 import { HttpMuseClient, type MuseTaskView } from "@/server/engines/muse";
 import { clearVideoBlocked, getVideoBlocked, setVideoBlocked } from "@/server/engines/muse-block";
 import { MuseScheduler, SlotBusyError, type MuseSlots } from "@/server/engines/muse-scheduler";
-import type { MediaRequest } from "@/server/engines/types";
+import { EngineError, type MediaRequest } from "@/server/engines/types";
 import { getBalance } from "@/server/services/credit";
 import { createJob, processJob } from "@/server/services/job";
 import { startFree } from "@/server/services/plan";
@@ -121,6 +122,34 @@ describe("job MUSE video: scheduler, progress, media check, region block", () =>
     expect((done.params as { result?: unknown }).result).toEqual({ width: 320, height: 240, durationSec: 1 });
     expect(s.submitted[0].omitSize).toBeUndefined();
     expect(s.submitted[0].prompt).toBe("a fox runs");
+  });
+
+  it("ảnh Muse lỗi (task lỗi hoặc gửi lỗi) → chuyển sang model ảnh agy, chạy lại, giữ giá", async () => {
+    const imageModel = await db.aiModel.findFirstOrThrow({ where: { name: "MUSE Ảnh" } });
+    const fakeAgy = {
+      generate: vi.fn(async () => {
+        const out = path.join(os.tmpdir(), `aura-out-${Math.random().toString(36).slice(2)}.png`);
+        await fs.copyFile(path.resolve("tests/fixtures/sample.png"), out);
+        return { files: [out] };
+      }),
+    };
+    const failing = stub([{ status: "failed", error: "no usable account in pool" }]);
+    const throwing = {
+      authHeaders: {},
+      submit: vi.fn(async () => {
+        throw new EngineError("MUSE_AUTH", "cookies are no longer valid", false);
+      }),
+      getTask: vi.fn(),
+    };
+    for (const muse of [failing.muse, throwing]) {
+      const job = await createJob(user.id, { kind: "image", modelId: imageModel.id, prompt: "a red fox", aspectRatio: "9:16" });
+      await processJob(job.id, { muse: muse as never, pollMs: 1, scheduler: scheduler(), engines: { AGY: fakeAgy } as never });
+      const done = await db.job.findUniqueOrThrow({ where: { id: job.id }, include: { model: true } });
+      expect(done.status).toBe("SUCCEEDED");
+      expect(done.model).toMatchObject({ provider: "AGY", kind: "IMAGE" });
+      expect(done.cost.toFixed(2)).toBe(job.cost.toFixed(2));
+    }
+    expect(fakeAgy.generate).toHaveBeenCalledTimes(2);
   });
 
   it("sendVideoAspect=false omits size and adds a framing hint", async () => {
