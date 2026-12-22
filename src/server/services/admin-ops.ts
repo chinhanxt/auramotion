@@ -11,7 +11,7 @@ import { aiText, extractJson, getCooldowns, getGatewayHealth, getGatewaySetting,
 import { getAiRoles, saveAiRoles, type ChainStep } from "@/server/ai/roles";
 import { renderTemplate } from "@/server/ai/template";
 import { getMuse } from "@/server/engines";
-import { clearVideoBlocked, getVideoBlocked } from "@/server/engines/muse-block";
+import { clearVideoBlocked, getVideoBlocked, setVideoBlocked } from "@/server/engines/muse-block";
 import { getScheduler } from "@/server/engines/muse-scheduler";
 import { EngineError } from "@/server/engines/types";
 import { gatewaySettingSchema } from "@/server/services/admin";
@@ -438,9 +438,39 @@ export function museAccountQuota(id: string, refresh: boolean) {
   return muse("GET", `/admin/accounts/${encodeURIComponent(accountId.parse(id))}/quota${refresh ? "?refresh=true" : ""}`);
 }
 
+// Nước mà Muse đang thấy muse2api (video_country trống = không kiểm tra).
+export type MuseEgress = { proxied: boolean; country: string | null; video_country: string | null; video_ok: boolean };
+const REFUSED_RETRY_MS = 30 * 60_000;
+
+// Khóa / mở video theo đường ra: VPN mất thì khóa trước khi người dùng tốn thời gian chờ, có lại thì tự mở.
+// Muse tự từ chối dù đường ra đúng nước: cho thử lại sau 30 phút.
+async function applyEgress(egress: MuseEgress | undefined): Promise<boolean> {
+  if (!egress?.video_country) return false;
+  const block = await getVideoBlocked();
+  if (!egress.video_ok) {
+    if (block) return false;
+    const now = egress.country ? `Muse đang thấy máy chủ ở ${egress.country}` : "Đường ra riêng cho Muse đang mất kết nối";
+    await setVideoBlocked(`${now}, video cần ${egress.video_country}. Tự mở lại khi có đường ra.`, true);
+    return true;
+  }
+  if (!block || (!block.egress && Date.now() - Date.parse(block.at) < REFUSED_RETRY_MS)) return false;
+  await clearVideoBlocked();
+  return true;
+}
+
+// Cron.
+export async function syncMuseEgress(): Promise<number> {
+  const status = await muse<{ egress?: MuseEgress }>("GET", "/admin/status").catch(() => null);
+  return (await applyEgress(status?.egress)) ? 1 : 0;
+}
+
 export async function getMuseStatus() {
-  const [status, ready, tasks, videoBlocked, slots, cookieImport] = await Promise.all([
-    muse<Record<string, unknown>>("GET", "/admin/status").catch((err: Error) => ({ error: err.message })),
+  const status = await muse<Record<string, unknown> & { egress?: MuseEgress }>("GET", "/admin/status").catch((err: Error) => ({
+    error: err.message,
+    egress: undefined,
+  }));
+  await applyEgress(status.egress);
+  const [ready, tasks, videoBlocked, slots, cookieImport] = await Promise.all([
     muse<Record<string, unknown>>("GET", "/readyz").catch((err: Error) => ({ ready: false, error: err.message })),
     muse<{ data?: { status?: string }[] }>("GET", "/admin/tasks?limit=100").catch(() => ({ data: [] })),
     getVideoBlocked(),

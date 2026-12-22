@@ -12,7 +12,7 @@ import { PLAN_PRIORITY, queueFor, queues, storyQueue, type QueueName } from "@/l
 import { deleteByUrls, putFile, putFromUrl, storagePath } from "@/lib/storage";
 import { buildPrompt, getFileEngine, getMuse, type FileProvider } from "@/server/engines";
 import { mediaKindOf, validateMedia } from "@/server/engines/media";
-import type { HttpMuseClient } from "@/server/engines/muse";
+import { isEgressProblem, type HttpMuseClient } from "@/server/engines/muse";
 import { getVideoBlocked, setVideoBlocked } from "@/server/engines/muse-block";
 import { getScheduler, SlotBusyError, type Lease, type MuseScheduler } from "@/server/engines/muse-scheduler";
 import { getCachedWrite, isWritePending, resolvePrewrite, storeWrite, waitCachedWrite } from "@/server/ai/prewrite";
@@ -631,7 +631,7 @@ export function museAccountOf(options: unknown): string | undefined {
 }
 
 async function failMuse(job: Job, kind: "image" | "video", code: string, message?: string): Promise<void> {
-  if (code === "REGION_BLOCKED" && kind === "video") await setVideoBlocked(message ?? code);
+  if (code === "REGION_BLOCKED" && kind === "video") await setVideoBlocked(message ?? code, isEgressProblem(message));
   await failJob(job.id, code);
 }
 

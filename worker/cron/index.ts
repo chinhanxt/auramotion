@@ -1,6 +1,6 @@
 import { Queue, Worker } from "bullmq";
 import { redis } from "@/lib/redis";
-import { importMuseCookieFiles } from "@/server/services/admin-ops";
+import { importMuseCookieFiles, syncMuseEgress } from "@/server/services/admin-ops";
 import { cleanupExpiredResults, sweepStuckJobs } from "@/server/services/job";
 import { expireSubscriptions, runMonthlyGrants, sendRenewalReminders } from "@/server/services/plan";
 import { sweepStories } from "@/server/services/story";
@@ -17,6 +17,7 @@ const TASKS: Record<string, Task[]> = {
     { name: "runMonthlyGrants", run: runMonthlyGrants },
     { name: "expireSubscriptions", run: expireSubscriptions },
     { name: "importMuseCookieFiles", run: importMuseCookieFiles },
+    { name: "syncMuseEgress", run: syncMuseEgress },
   ],
   daily: [
     { name: "sendRenewalReminders", run: sendRenewalReminders },

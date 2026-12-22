@@ -8,7 +8,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { db } from "@/lib/db";
 import { queues, storyQueue } from "@/lib/queue";
 import { redis } from "@/lib/redis";
-import { HttpMuseClient, type MuseTaskView } from "@/server/engines/muse";
+import { HttpMuseClient, isRegionBlocked, type MuseTaskView } from "@/server/engines/muse";
 import { clearVideoBlocked, getVideoBlocked, setVideoBlocked } from "@/server/engines/muse-block";
 import { MuseScheduler, SlotBusyError, type MuseSlots } from "@/server/engines/muse-scheduler";
 import { EngineError, type MediaRequest } from "@/server/engines/types";
@@ -245,6 +245,53 @@ describe("job MUSE video: scheduler, progress, media check, region block", () =>
       retryable: false,
     });
     await new Promise((r) => srv.close(r));
+  });
+
+  it("muse refusal wording and muse2api codes count as region blocks; a plain refusal does not", () => {
+    for (const m of [
+      "Sorry — video generation isn't available for this account in its country or region.",
+      "generation was unavailable for this account in its region",
+      "tính năng tạo video hiện không khả dụng ở quốc gia/khu vực của tài khoản này",
+    ])
+      expect(isRegionBlocked(m), m).toBe(true);
+    expect(isRegionBlocked("it kept returning an error", "region_blocked")).toBe(true);
+    expect(isRegionBlocked("the network path to muse.ai is down", "egress_down")).toBe(true);
+    expect(isRegionBlocked("muse.ai answered without a video: Đang tạo video ở khu vực bếp", "upstream_refused")).toBe(false);
+  });
+
+  it("egress outage: job refunded, flag marked egress; healthy egress clears it, a real refusal waits 30 minutes", async () => {
+    let egress: Record<string, unknown> = { proxied: true, country: null, video_country: "US", video_ok: false };
+    const admin = vi.spyOn(HttpMuseClient.prototype, "admin").mockImplementation(async () => ({ egress }) as never);
+    try {
+      const { syncMuseEgress } = await import("@/server/services/admin-ops");
+      const job = await createJob(user.id, videoParams());
+      const s = stub([{ status: "failed", error: "the network path to muse.ai is down (proxy not answering)", errorCode: "REGION_BLOCKED" }]);
+      await processJob(job.id, { muse: s.muse, pollMs: 1, scheduler: scheduler() });
+      expect(await balance()).toEqual({ available: "20.00", held: "0.00" });
+      expect(await getVideoBlocked()).toMatchObject({ egress: true });
+      expect(await syncMuseEgress()).toBe(0);
+
+      egress = { ...egress, country: "US", video_ok: true };
+      expect(await syncMuseEgress()).toBe(1);
+      expect(await getVideoBlocked()).toBeNull();
+
+      egress = { ...egress, country: "VN", video_ok: false };
+      expect(await syncMuseEgress()).toBe(1);
+      expect(await getVideoBlocked()).toMatchObject({ egress: true, message: expect.stringContaining("VN") });
+
+      egress = { ...egress, country: "US", video_ok: true };
+      await setVideoBlocked("isn't available in your country or region");
+      expect(await syncMuseEgress()).toBe(0);
+      await redis.set("am:test:muse:videoBlocked", JSON.stringify({ at: new Date(Date.now() - 31 * 60_000).toISOString(), message: "x" }));
+      expect(await syncMuseEgress()).toBe(1);
+
+      // Không đặt MUSE2API_VIDEO_COUNTRY: giữ cách cũ, admin tự gỡ.
+      egress = { proxied: false, country: null, video_country: null, video_ok: true };
+      await setVideoBlocked("x", true);
+      expect(await syncMuseEgress()).toBe(0);
+    } finally {
+      admin.mockRestore();
+    }
   });
 
   it("setVideoBlocked has a TTL", async () => {

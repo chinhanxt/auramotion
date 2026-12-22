@@ -19,10 +19,18 @@ export type ChatMessage = { role: "system" | "user" | "assistant"; content: stri
 const REQUEST_TIMEOUT_MS = 30_000;
 
 // Muse từ chối video theo vùng / tài khoản: lỗi cố định, không thử lại.
-const REGION_BLOCK = /country or region|not available (for|in) (this account|your)/i;
+const REGION_BLOCK =
+  /country or region|(not |n['’]t |un)available (for|in) (this account|your|its)|không (được )?(khả dụng|hỗ trợ|có sẵn)[^.\n]{0,80}(quốc gia|khu vực)/i;
+// Mã lỗi muse2api: Muse từ chối theo nước / đường ra (VPN) sai nước / VPN mất kết nối.
+const REGION_CODES = ["region_blocked", "egress_down"];
 
-export function isRegionBlocked(message: string | undefined | null): boolean {
-  return Boolean(message && REGION_BLOCK.test(message));
+export function isRegionBlocked(message: string | undefined | null, code?: string | null): boolean {
+  return Boolean((code && REGION_CODES.includes(code)) || (message && REGION_BLOCK.test(message)));
+}
+
+// Lỗi do đường ra của máy chủ (VPN), không phải Muse từ chối: VPN có lại là tạo được.
+export function isEgressProblem(message: string | undefined | null): boolean {
+  return Boolean(message && /would see this gateway in|network path to muse\.ai/i.test(message));
 }
 
 const IMAGE_MIME: Record<string, string> = {
@@ -88,9 +96,10 @@ export class HttpMuseClient {
       json = null;
     }
     if (!res.ok) {
-      const detail = (json as { error?: { message?: string } } | null)?.error?.message ?? text.slice(0, 300);
+      const error = (json as { error?: { message?: string; code?: string } } | null)?.error;
+      const detail = error?.message ?? text.slice(0, 300);
       const message = `muse2api HTTP ${res.status}: ${detail}`;
-      if (isRegionBlocked(detail)) throw new EngineError("REGION_BLOCKED", message);
+      if (isRegionBlocked(detail, error?.code)) throw new EngineError("REGION_BLOCKED", message);
       if (res.status === 429) throw new EngineError("MUSE_BUSY", message, true);
       if (res.status >= 500) throw new EngineError("MUSE_ERROR", message, true);
       if (res.status === 401 || res.status === 403) throw new EngineError("MUSE_AUTH", message);
@@ -140,7 +149,7 @@ export class HttpMuseClient {
           ? [task.result.url]
           : [];
     const error = task.error ? task.error.message || task.error.code : undefined;
-    const errorCode = isRegionBlocked(task.error?.message) ? "REGION_BLOCKED" : task.error?.code;
+    const errorCode = isRegionBlocked(task.error?.message, task.error?.code) ? "REGION_BLOCKED" : task.error?.code;
     const progress = Math.max(0, Math.min(100, Math.round(Number(task.progress ?? 0)) || 0));
     return {
       status: task.status ?? "queued",

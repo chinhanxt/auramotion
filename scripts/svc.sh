@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Chạy nền từng dịch vụ AuraMotion (bản build sẵn), tiện khi phát triển trên 1 máy.
-# Dùng: bash scripts/svc.sh start|stop|restart|status [app|worker|muse|all]   (mặc định all)
-# app = next start (PORT trong .env), worker = npm run worker, muse = scripts/muse2api.sh
+# Dùng: bash scripts/svc.sh start|stop|restart|status [app|worker|muse|vpn|all]   (mặc định all)
+# app = next start (PORT trong .env), worker = npm run worker, muse = scripts/muse2api.sh, vpn = scripts/muse-vpn.sh
 # Log: data/logs/{app,worker}.log · pid: data/{app,worker}.pid
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -47,12 +47,13 @@ start_one() {
 act="${1:-status}"; target="${2:-all}"
 names=(); case "$target" in all) names=(muse app worker) ;; *) names=("$target") ;; esac
 for n in "${names[@]}"; do
+  if [ "$n" = vpn ]; then bash scripts/muse-vpn.sh "$act"; continue; fi
   if [ "$n" = muse ]; then bash scripts/muse2api.sh "$act"; continue; fi
   case "$act" in
     start) start_one "$n" ;;
     stop) stop_one "$n" ;;
     restart) stop_one "$n"; start_one "$n" ;;
     status) if alive "$n"; then echo "$n: chạy (pid $(pid_of "$n"))"; else echo "$n: không chạy"; fi ;;
-    *) echo "dùng: $0 start|stop|restart|status [app|worker|muse|all]" >&2; exit 2 ;;
+    *) echo "dùng: $0 start|stop|restart|status [app|worker|muse|vpn|all]" >&2; exit 2 ;;
   esac
 done

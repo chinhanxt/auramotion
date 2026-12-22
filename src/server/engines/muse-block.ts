@@ -7,10 +7,11 @@ function key(): string {
   return process.env.NODE_ENV === "test" ? "am:test:muse:videoBlocked" : "am:muse:videoBlocked";
 }
 
-export type VideoBlock = { at: string; message: string };
+// egress: do đường ra (VPN) của máy chủ, tự gỡ khi đường ra có lại.
+export type VideoBlock = { at: string; message: string; egress?: boolean };
 
-export async function setVideoBlocked(message: string): Promise<void> {
-  const value: VideoBlock = { at: new Date().toISOString(), message: message.slice(0, 500) };
+export async function setVideoBlocked(message: string, egress = false): Promise<void> {
+  const value: VideoBlock = { at: new Date().toISOString(), message: message.slice(0, 500), ...(egress ? { egress } : {}) };
   await redis.set(key(), JSON.stringify(value), "EX", TTL_SEC).catch(() => null);
 }
 

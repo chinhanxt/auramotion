@@ -37,6 +37,7 @@ type Status = {
     version?: string;
     driver?: { driver?: string; ok?: boolean; tabs?: number; busy_tabs?: number };
     accounts?: { total?: number; available?: number; invalid?: number; inflight?: number };
+    egress?: { proxied?: boolean; country?: string | null; video_country?: string | null; video_ok?: boolean };
     error?: string;
   };
   ready: { ready?: boolean; error?: string };
@@ -444,6 +445,7 @@ export function MuseView({ slots }: { slots: MuseSlots }) {
 
   const acc = s?.status.accounts;
   const drv = s?.status.driver;
+  const out = s?.status.egress?.video_country ? s.status.egress : null;
 
   return (
     <div className="space-y-4">
@@ -522,7 +524,7 @@ export function MuseView({ slots }: { slots: MuseSlots }) {
       )}
       {status.error && !s && <Notice tone="danger">{status.error}</Notice>}
 
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+      <div className={`grid grid-cols-2 gap-3 ${out ? "md:grid-cols-5" : "md:grid-cols-4"}`}>
         <Stat
           i={0}
           icon="pulse"
@@ -534,6 +536,16 @@ export function MuseView({ slots }: { slots: MuseSlots }) {
         <Stat i={1} icon="users" label="Tài khoản" value={acc ? `${acc.available ?? 0}/${acc.total ?? 0}` : "…"} hint={acc?.invalid ? `${acc.invalid} hỏng` : "khả dụng"} tone={acc?.invalid ? "warn" : undefined} />
         <Stat i={2} icon="frame" label="Tab" value={drv ? `${drv.busy_tabs ?? 0}/${drv.tabs ?? 0}` : "…"} hint="đang dùng" />
         <Stat i={3} icon="layers" label="Task" value={s ? s.tasks.length : "…"} hint={acc ? `${acc.inflight ?? 0} đang gửi` : ""} />
+        {out && (
+          <Stat
+            i={4}
+            icon="route"
+            label="Đường ra"
+            value={out.country ?? "Mất"}
+            tone={out.video_ok ? "ok" : "danger"}
+            hint={out.video_ok ? (out.proxied ? "VPN riêng cho Muse" : "trực tiếp") : `video cần ${out.video_country}`}
+          />
+        )}
       </div>
 
       <div>

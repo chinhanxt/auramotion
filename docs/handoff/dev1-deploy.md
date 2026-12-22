@@ -4,6 +4,7 @@ Repo: `~/projects/auramotion`, nhánh `v2`. Code lấy từ GitHub, không có b
 
 ## Dịch vụ (systemd, tự chạy khi mở máy)
 - `auramotion-muse2api`: muse2api của Muse (cổng 18610).
+- `auramotion-muse-vpn`: đường ra Mỹ chỉ cho Muse (`scripts/muse-vpn.sh run`, proxy `127.0.0.1:18615`). Muse không cho tạo video từ IP Việt Nam.
 - `auramotion-app`: Next.js (cổng 3000).
 - `auramotion-worker`: worker BullMQ.
 - `auramotion-ngrok`: tunnel ngrok với domain cố định.
@@ -29,6 +30,29 @@ Repo: `~/projects/auramotion`, nhánh `v2`. Code lấy từ GitHub, không có b
 
 ## Ngrok
 - Authtoken nằm ở `~/.config/ngrok/ngrok.yml`, quyền chỉ chủ sở hữu đọc được. Không đưa vào repo.
+
+## VPN cho Muse
+`.env` của AuraMotion và môi trường của `auramotion-muse2api` cần cùng 2 biến `MUSE2API_BROWSER_PROXY=http://127.0.0.1:18615`, `MUSE2API_VIDEO_COUNTRY=US`. Unit `/etc/systemd/system/auramotion-muse-vpn.service`:
+```ini
+[Unit]
+Description=AuraMotion: đường ra Mỹ cho Muse
+After=docker.service network-online.target
+Wants=network-online.target
+Before=auramotion-muse2api.service
+
+[Service]
+User=luongluu
+WorkingDirectory=/home/luongluu/projects/auramotion
+ExecStart=/usr/bin/bash scripts/muse-vpn.sh run
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+```
+Xem: `journalctl -u auramotion-muse-vpn -n 20`, `bash scripts/muse-vpn.sh status`. Có WireGuard riêng (máy chủ Mỹ) thì lưu vào `data/vpn/us.conf` rồi restart dịch vụ này.
+
+Relay miễn phí giới hạn số phiên theo IP mạng: nối lại dồn dập sẽ bị `AUTH_FAILED` một lúc. Tránh restart dịch vụ này liên tục, và máy cùng mạng nên dùng chung 1 đường ra.
 
 ## Cập nhật code
 ```bash

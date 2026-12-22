@@ -89,6 +89,8 @@ if [ "${SKIP_DOCKER:-}" != 1 ]; then
   docker compose up -d --wait
 fi
 
+[ -z "${MUSE_VPN_PORT:-}" ] || bash scripts/muse-vpn.sh start || true
+
 echo "[muse2api] driver=${MUSE2API_DRIVER:-browser} $MUSE_HOST:$MUSE_PORT, dữ liệu $MUSE_DATA"
 # Chạy trong thư mục dữ liệu để muse2api không đọc .env trong repo của nó; cấu hình truyền qua biến môi trường.
 (
