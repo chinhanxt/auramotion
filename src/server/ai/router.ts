@@ -1,11 +1,9 @@
 import type { PromptSkill } from "@prisma/client";
 import { db } from "@/lib/db";
 import { aiText, type GatewayDeps } from "@/server/ai/gateway";
-import { getAiRoles } from "@/server/ai/roles";
 
 // Bộ chọn skill 2 tầng (~60 skill):
 //  Tầng 1 (luật, ~0 ms): chấm điểm từ khóa không dấu → ~10 ứng viên. Thắng áp đảo thì chọn luôn.
-//  Chuỗi `router` chỉ có Muse thì dừng ở tầng 1 (Muse chat không đủ nhanh, lại tốn lượt).
 //  Tầng 2 (AI nhanh): AI đọc ý tưởng + 10 ứng viên (tên, lĩnh vực, mô tả) → chọn đúng 1 slug.
 
 export type RoutableSkill = Pick<PromptSkill, "slug" | "name" | "description" | "sort"> & Partial<Pick<PromptSkill, "category" | "tags">>;
@@ -42,21 +40,35 @@ export function fold(text: string): string {
     .trim();
 }
 
+const ACCENTED = /[^\x00-\x7f]/;
+// Như fold nhưng giữ dấu.
+function plain(text: string): string {
+  return text
+    .toLowerCase()
+    .normalize("NFC")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+
 function hintsOf(s: RoutableSkill): string[] {
-  if (s.tags && s.tags.length) return s.tags.map(fold);
+  if (s.tags && s.tags.length) return s.tags;
   return FALLBACK_HINTS[s.slug] ?? fold(`${s.name} ${s.description}`).split(" ").filter((w) => w.length > 3);
 }
 
 // Tầng 1: điểm = số lần khớp từ khóa (cụm 2+ từ ×2) + khớp chữ trong tên/lĩnh vực (×0,5).
 export function rankSkills<T extends RoutableSkill>(skills: T[], idea: string): { skill: T; score: number }[] {
   const text = ` ${fold(idea)} `;
+  const raw = ` ${plain(idea)} `;
   const words = new Set(text.trim().split(" ").filter((w) => w.length > 2));
   return skills
     .map((skill) => {
       let score = 0;
-      for (const h of hintsOf(skill)) {
+      for (const tag of hintsOf(skill)) {
+        // Từ khóa có dấu ("bé", "váy") chỉ khớp đúng dấu khi ý tưởng gõ có dấu: "màu be" không phải "bé".
+        const exact = ACCENTED.test(tag) && ACCENTED.test(idea);
+        const h = exact ? plain(tag) : fold(tag);
         if (!h) continue;
-        const hits = text.split(` ${h} `).length - 1;
+        const hits = (exact ? raw : text).split(` ${h} `).length - 1;
         score += hits * (h.includes(" ") ? 2 : 1);
       }
       for (const w of fold(`${skill.name} ${skill.category ?? ""}`).split(" ")) if (w.length > 3 && words.has(w)) score += 0.5;
@@ -141,8 +153,6 @@ export async function routeSkill(
     return done(first.skill, "rule", top.map((t) => t.skill.slug));
   }
   if (skills.length === 1) return done(skills[0], "rule", [skills[0].slug]);
-  const chain = deps.role?.chain ?? (deps.roles ?? (await getAiRoles())).router.chain;
-  if (chain.every((s) => s.provider === "muse")) return done(first.score > 0 ? first.skill : skills.sort((a, b) => a.sort - b.sort)[0], "rule", top.map((t) => t.skill.slug));
   try {
     const cands = top.map((t) => t.skill);
     const res = await aiText(

@@ -75,12 +75,11 @@ describe("routeSkill 2 tầng", () => {
     expect(seen[0].match(/^\d+\. /gm)?.length).toBeLessThanOrEqual(CANDIDATES);
   });
 
-  it("chuỗi router chỉ có Muse thì chọn bằng tầng 1, không gọi AI", async () => {
-    const muse = vi.fn();
-    const r = await routeSkill({ kind: "image", idea: "review tai nghe mới mua, ảnh cầm tay" }, { skills: image, runners: { muse }, role: { chain: [{ provider: "muse" }] } });
-    expect(r.route.method).toBe("rule");
-    expect(r.skill).toBeTruthy();
-    expect(muse).not.toHaveBeenCalled();
+  it("từ khóa có dấu không khớp nhầm chữ khác dấu", () => {
+    expect(rankSkills(image, "Áo sơ mi linen màu be treo trên móc gỗ, nắng sớm")[0].skill.slug).not.toBe("image-kids-toys");
+    expect(rankSkills(image, "xe đẩy cho bé")[0].skill.slug).toBe("image-kids-toys");
+    expect(rankSkills(image, "do choi cho be")[0].skill.slug).toBe("image-kids-toys");
+    expect(rankSkills(video, "Áo khoác denim xanh, vải lay nhẹ trong gió")[0].skill.slug).toBe("video-fashion-showcase");
   });
 
   it("AI trả bậy thì quay về tầng 1", async () => {

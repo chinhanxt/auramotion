@@ -100,6 +100,15 @@ export async function isWritePending(key: string): Promise<boolean> {
   return (await redis.exists(pendingKey(key)).catch(() => 0)) === 1;
 }
 
+// Nhận việc viết cho khóa này; false = đang có nơi khác viết (chờ bằng waitCachedWrite).
+export async function claimWrite(key: string, ttlSec: number): Promise<boolean> {
+  return (await redis.set(pendingKey(key), "1", "EX", ttlSec, "NX").catch(() => "OK")) === "OK";
+}
+
+export async function releaseWrite(key: string): Promise<void> {
+  await redis.del(pendingKey(key)).catch(() => 0);
+}
+
 export async function storeWrite(key: string, res: WritePromptResult, cacheHours: number): Promise<CachedWrite | null> {
   if (!res.prompt) return null;
   const entry: CachedWrite = {
@@ -153,8 +162,7 @@ export async function prewrite(input: PrewriteInput, deps: PrewriteDeps = {}): P
   if (failed) return { key, status: "error", message: failed };
   if (deps.canStart && !deps.canStart()) throw new AppError("CONCURRENCY_LIMIT", "AI đang viết trước cho bạn, vui lòng chờ");
   const lockSec = roles.writer.timeoutSec * Math.max(roles.writer.chain.length, 1) + 30;
-  const won = await redis.set(pendingKey(key), "1", "EX", lockSec, "NX").catch(() => null);
-  if (won !== "OK") return { key, status: "pending" };
+  if (!(await claimWrite(key, lockSec))) return { key, status: "pending" };
   const job = (async () => {
     try {
       const res = await (deps.writePrompt ?? writePrompt)(writeInput(input), deps.gateway ?? {}, skill);
@@ -164,7 +172,7 @@ export async function prewrite(input: PrewriteInput, deps: PrewriteDeps = {}): P
       console.warn(`[prewrite] ${key.slice(0, 12)} lỗi: ${(err as Error).message.slice(0, 200)}`);
       await redis.set(errorKey(key), "AI chưa viết được, vui lòng thử lại", "EX", ERROR_TTL_SEC).catch(() => null);
     } finally {
-      await redis.del(pendingKey(key)).catch(() => 0);
+      await releaseWrite(key);
     }
   })();
   deps.onStart?.(job);

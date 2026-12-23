@@ -15,7 +15,7 @@ import { mediaKindOf, validateMedia } from "@/server/engines/media";
 import { isEgressProblem, type HttpMuseClient } from "@/server/engines/muse";
 import { getVideoBlocked, setVideoBlocked } from "@/server/engines/muse-block";
 import { getScheduler, SlotBusyError, type Lease, type MuseScheduler } from "@/server/engines/muse-scheduler";
-import { getCachedWrite, isWritePending, resolvePrewrite, storeWrite, waitCachedWrite } from "@/server/ai/prewrite";
+import { claimWrite, releaseWrite, getCachedWrite, resolvePrewrite, storeWrite, waitCachedWrite } from "@/server/ai/prewrite";
 import { getAiRoles } from "@/server/ai/roles";
 import { loadSkill, writePrompt, type WritePromptResult } from "@/server/engines/prompt-writer";
 import { EngineError, type FileEngine, type MediaRequest } from "@/server/engines/types";
@@ -886,7 +886,12 @@ async function ensureWritten<J extends Job>(job: J, deps: ProcessDeps): Promise<
   try {
     const { key, skill } = await resolvePrewrite(input);
     let hit = await getCachedWrite(key);
-    if (!hit && (await isWritePending(key))) hit = await waitCachedWrite(key, roles.writer.timeoutSec * 1000);
+    // 3 ảnh khởi đầu cùng ý tưởng chạy cùng lúc: chỉ job đầu viết, các job kia chờ dùng chung.
+    let mine = !hit && (await claimWrite(key, roles.writer.timeoutSec + 30));
+    if (!hit && !mine) {
+      hit = await waitCachedWrite(key, roles.writer.timeoutSec * 1000);
+      mine = !hit && (await claimWrite(key, roles.writer.timeoutSec + 30));
+    }
     if (hit) {
       cache = true;
       res = {
@@ -899,9 +904,13 @@ async function ensureWritten<J extends Job>(job: J, deps: ProcessDeps): Promise<
         ...(hit.guard ? { guard: hit.guard } : {}),
       };
     } else {
-      res = await (deps.writePrompt ?? writePrompt)({ ...input }, {}, skill);
-      if (!res.skill && skill) res = { ...res, skill: { id: skill.id, slug: skill.slug, name: skill.name } };
-      await storeWrite(key, res, roles.cacheHours);
+      try {
+        res = await (deps.writePrompt ?? writePrompt)({ ...input }, {}, skill);
+        if (!res.skill && skill) res = { ...res, skill: { id: skill.id, slug: skill.slug, name: skill.name } };
+        await storeWrite(key, res, roles.cacheHours);
+      } finally {
+        if (mine) await releaseWrite(key);
+      }
     }
   } catch (err) {
     console.warn(`[job] ${job.id} AI viết prompt lỗi: ${(err as Error).message.slice(0, 300)}`);

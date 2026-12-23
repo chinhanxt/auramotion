@@ -124,6 +124,24 @@ describe("job MUSE video: scheduler, progress, media check, region block", () =>
     expect(s.submitted[0].prompt).toBe("a fox runs");
   });
 
+  it("3 ảnh khởi đầu chạy cùng lúc chỉ nhờ AI viết prompt 1 lần", async () => {
+    const { jobs } = await createKeyframes(user.id, { prompt: `áo linen ${Date.now()}`, aspectRatio: "9:16", autoWrite: true, video: { modelId: videoModel } });
+    const writePrompt = vi.fn(async () => {
+      await new Promise((r) => setTimeout(r, 400));
+      return { prompt: "a linen shirt", provider: "muse" as const };
+    });
+    const engines = { AGY: { generate: async () => ({ files: [] }) } } as never;
+    const runs = jobs.map(async (job) => {
+      const s = stub([{ status: "failed", error: "x" }]);
+      await processJob(job.id, { muse: s.muse as never, pollMs: 1, scheduler: scheduler(), engines, writePrompt: writePrompt as never });
+      return s.submitted[0].prompt;
+    });
+    const prompts = await Promise.all(runs);
+    expect(writePrompt).toHaveBeenCalledTimes(1);
+    expect(new Set(prompts).size).toBe(3);
+    expect(prompts.every((x) => x.startsWith("a linen shirt"))).toBe(true);
+  });
+
   it("3 ảnh khởi đầu: cùng ý tưởng nhưng mỗi ảnh gửi Muse một bố cục riêng", async () => {
     const { jobs } = await createKeyframes(user.id, { prompt: "a linen shirt", aspectRatio: "9:16", video: { modelId: videoModel } });
     const prompts: string[] = [];
