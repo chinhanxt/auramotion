@@ -1,5 +1,10 @@
 # AuraMotion
 
+<p align="center">
+  <a href="https://github.com/chinhanxt/auramotion/blob/main/docs/demo/auramotion-demo.mp4"><img src="docs/demo/auramotion-demo.webp" alt="Video demo AuraMotion" width="800"></a><br>
+  <a href="https://github.com/chinhanxt/auramotion/blob/main/docs/demo/auramotion-demo.mp4"><b>▶ Xem video demo (2:48, có thuyết minh)</b></a>
+</p>
+
 Studio tạo **ảnh & video AI** trên web: người dùng gõ ý tưởng tiếng Việt → AI viết prompt bằng bộ **skill** theo lĩnh vực → gửi đúng model người dùng chọn → ra ảnh/video. Tính phí bằng Credit theo gói Free / Pro / Ultra, có Story nhiều cảnh, ghép video có giọng đọc, và cổng quản trị đầy đủ.
 
 **Stack:** Next.js 15 · React 19 · Tailwind v4 · PostgreSQL + Prisma · Redis + BullMQ · worker riêng · muse2api (Muse) · agy (Google) · codex (OpenAI) · VieNeu + ffmpeg.
