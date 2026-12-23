@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useActivePolling, applyEvent } from "@/components/library/useJobFeed";
 import { useJobEvents } from "@/components/realtime/Events";
 import { AuraBar } from "@/components/ui/Bits";
@@ -34,14 +34,19 @@ export function KeyframePicker({
   const [again, setAgain] = useState("");
   const [chosen, setChosen] = useState<string | null>(null);
 
+  // Hai ảnh xong gần như cùng lúc: sự kiện sau tới trước khi render lại, phải cộng dồn trên bản mới nhất.
+  const latest = useRef(pick);
+  latest.current = pick;
   useJobEvents((e) => {
-    const i = pick.jobs.findIndex((j) => j.id === e.id);
+    const cur = latest.current;
+    const i = cur.jobs.findIndex((j) => j.id === e.id);
     if (i < 0) return;
-    const next = applyEvent(pick.jobs[i], e);
-    if (next === pick.jobs[i]) return;
-    const jobs = pick.jobs.slice();
+    const next = applyEvent(cur.jobs[i], e);
+    if (next === cur.jobs[i]) return;
+    const jobs = cur.jobs.slice();
     jobs[i] = next;
-    onChange({ ...pick, jobs });
+    latest.current = { ...cur, jobs };
+    onChange(latest.current);
   });
   useActivePolling(pick.jobs);
 

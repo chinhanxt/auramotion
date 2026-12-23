@@ -593,7 +593,7 @@ const FRAMING_HINT: Record<string, string> = {
 
 // 3 ảnh khởi đầu cùng 1 prompt sẽ gần giống nhau: mỗi ảnh một bố cục, góc máy và ánh sáng riêng để có cái mà chọn.
 export const KEYFRAME_LOOKS = [
-  "wide eye-level shot, the whole subject small inside its surroundings with generous empty space, bright airy daylight, light background",
+  "wide eye-level shot in a real, lived-in place that suits the subject, the whole subject centred in the middle of the frame with a deep, softly blurred background, bright airy natural daylight",
   "extreme close-up from a low side angle, the subject fills the frame and its texture is sharp, dramatic low side light, dark moody background, shallow depth of field",
   "seen from directly above, flat graphic composition with a few matching objects neatly arranged around the subject, hard sunlight with crisp long shadows, bold solid-colour background",
 ];

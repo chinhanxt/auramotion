@@ -17,7 +17,8 @@ async function main(): Promise<void> {
   });
   await setSetting("image_routing", { museFirst: true, fallback: false, fallbackModelId: null });
   await setSetting("story", { ...(await getSetting<Record<string, unknown>>("story").catch(() => ({}))), planner: "muse" });
-  await setSetting("muse_slots", { ...(await getSetting<Record<string, unknown>>("muse_slots").catch(() => ({}))), chat: 2 });
+  // 3 ảnh khởi đầu vẽ cùng lúc.
+  await setSetting("muse_slots", { ...(await getSetting<Record<string, unknown>>("muse_slots").catch(() => ({}))), chat: 2, image: 3 });
   const off = await db.aiModel.updateMany({ where: { provider: { in: ["AGY", "CODEX"] }, enabled: true }, data: { enabled: false } });
   const stories = await db.story.updateMany({ where: { status: "PLANNING", planner: { not: "muse" } }, data: { planner: "muse" } });
   console.log(`Chỉ dùng Muse: tắt ${off.count} model ảnh khác, ${stories.count} kịch bản đang chờ chuyển sang Muse`);
