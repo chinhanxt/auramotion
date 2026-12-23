@@ -24,7 +24,22 @@ loc() { curl -s -m 8 -x "http://127.0.0.1:${1:-$PORT}" https://www.cloudflare.co
 loc_ok() { [ -n "$1" ] && [[ ",$COUNTRIES," == *",$1,"* ]]; } # loc_ok <nước>
 # KB/s đo thật qua proxy (tối đa 6 giây).
 speed() { local b; b="$(curl -s -m 6 -o /dev/null -w '%{speed_download}' -x "http://127.0.0.1:${1:-$PORT}" 'https://speed.cloudflare.com/__down?bytes=4000000')"; b="${b%%[.,]*}"; echo $((${b:-0} / 1024)); }
-muse_ok() { [ "$(curl -s -m 20 -o /dev/null -w '%{http_code}' -x "http://127.0.0.1:${1:-$PORT}" https://muse.ai/)" = 200 ]; }
+# Mở được muse.ai và Muse nhận phiên đăng nhập từ đường ra này. Có relay mở được trang chủ nhưng Muse trả phiên
+# "unavailable": chat, ảnh, video đều hỏng. Chưa có tài khoản hoặc cookie hết hạn thì không phải lỗi của relay.
+muse_ok() {
+  local px="http://127.0.0.1:${1:-$PORT}" data ck
+  [ "$(curl -s -m 20 -o /dev/null -w '%{http_code}' -x "$px" https://muse.ai/)" = 200 ] || return 1
+  data="$(env_of MUSE2API_DATA_DIR)"; ck="$(python3 -I - "${data:-data/muse2api}/accounts.json" 2>/dev/null <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+rows = d.get("accounts", d) if isinstance(d, dict) else d
+rows = list(rows.values()) if isinstance(rows, dict) else rows
+acc = next(a for a in rows if a.get("enabled", True))
+print("header = \"Cookie: " + "; ".join(f"{k}={v}" for k, v in acc["cookies"].items()).replace("\\", "\\\\").replace('"', '\\"') + "\"")
+PY
+)" || return 0
+  ! curl -s -m 20 -x "$px" -K - https://muse.ai/api/session <<< "$ck" | grep -q '"status":"unavailable"'
+}
 # Chờ tối đa $1 giây tới khi ra ở nước cho phép và mở được muse.ai.
 wait_us() {
   local end=$((SECONDS + $1))
@@ -156,7 +171,7 @@ run() {
   while true; do
     n=$((n + 1))
     # Mỗi 2 phút mở thử chính muse.ai: relay còn mạng nhưng Muse không vào được thì cũng phải đổi.
-    if loc_ok "$(loc)" && { [ $bad -eq 0 ] && [ $((n % 6)) -ne 0 ] || muse_ok || muse_ok; }; then
+    if loc_ok "$(loc)" && { [ $bad -eq 0 ] && [ $((n % 6)) -ne 1 ] || muse_ok || muse_ok; }; then
       [ $bad -eq 0 ] || say "đường ra đã có lại"
       bad=0
       # Khoảng 10 phút đo lại 1 lần; 2 lần liền quá chậm thì đổi relay.
