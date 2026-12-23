@@ -13,6 +13,7 @@ cd "$ROOT"
 env_of() { grep -E "^$1=" .env 2>/dev/null | tail -1 | cut -d= -f2- | tr -d "\"'"; }
 PORT="${MUSE_VPN_PORT:-$(env_of MUSE_VPN_PORT)}"; PORT="${PORT:-18615}"
 COUNTRIES="${MUSE_VPN_COUNTRIES:-$(env_of MUSE_VPN_COUNTRIES)}"; COUNTRIES="${COUNTRIES:-JP,US}"
+MIN_KBS="${MUSE_VPN_MIN_KBS:-400}" # relay đạt mức này thì dùng luôn, không thì lấy cái nhanh nhất trong 6 lượt thử
 NAME="${MUSE_VPN_NAME:-auramotion-muse-vpn}"
 IMAGE="${MUSE_VPN_IMAGE:-qmcgaw/gluetun@sha256:6de0e8b9654e44b83eb74b78777b5d8acd05d157362bdd990086745a7412a468}"
 DIR="$ROOT/data/vpn"; PID="$ROOT/data/muse-vpn.pid"; LOG="$ROOT/data/logs/muse-vpn.log"
@@ -21,6 +22,8 @@ mkdir -p "$DIR/relay" "$ROOT/data/logs"; chmod 700 "$DIR"
 say() { echo "$(date '+%F %T') $*"; }
 loc() { curl -s -m 8 -x "http://127.0.0.1:${1:-$PORT}" https://www.cloudflare.com/cdn-cgi/trace | sed -n 's/^loc=//p'; }
 loc_ok() { [ -n "$1" ] && [[ ",$COUNTRIES," == *",$1,"* ]]; } # loc_ok <nước>
+# KB/s đo thật qua proxy (tối đa 6 giây).
+speed() { local b; b="$(curl -s -m 6 -o /dev/null -w '%{speed_download}' -x "http://127.0.0.1:${1:-$PORT}" 'https://speed.cloudflare.com/__down?bytes=4000000')"; b="${b%%[.,]*}"; echo $((${b:-0} / 1024)); }
 muse_ok() { [ "$(curl -s -m 20 -o /dev/null -w '%{http_code}' -x "http://127.0.0.1:${1:-$PORT}" https://muse.ai/)" = 200 ]; }
 # Chờ tối đa $1 giây tới khi ra ở nước cho phép và mở được muse.ai.
 wait_us() {
@@ -92,20 +95,24 @@ print("\n".join(up))
 PY
 }
 
-# Nối thử tối đa 4 relay cùng lúc (cổng PORT+1..4), in relay đầu tiên ra ở nước cho phép và mở được muse.ai.
+# Nối thử tối đa 4 relay cùng lúc (cổng PORT+1..4), đo tốc độ những relay ra ở nước cho phép và mở được muse.ai.
+# In "<KB/s> <relay>" của từng relay dùng được.
 race() {
-  local i n=0 end won=""; local files=("$@")
+  local i n=0 end ok=0; local files=("$@") seen=()
   for f in "${files[@]}"; do n=$((n + 1)); up "$NAME-try$n" $((PORT + n)) "$DIR/relay/$f" no; done
-  end=$((SECONDS + 60))
-  while [ -z "$won" ] && [ $SECONDS -lt $end ]; do
+  end=$((SECONDS + 40))
+  while [ $ok -lt $n ] && [ $SECONDS -lt $end ]; do
     sleep 3
     for i in $(seq $n); do
+      [ -z "${seen[$i]:-}" ] || continue
       if loc_ok "$(curl -s -m 4 -x "http://127.0.0.1:$((PORT + i))" https://www.cloudflare.com/cdn-cgi/trace | sed -n 's/^loc=//p')" \
-        && muse_ok $((PORT + i)); then won="${files[$((i - 1))]}"; break; fi
+        && muse_ok $((PORT + i)); then
+        seen[$i]=1; ok=$((ok + 1)); echo "$(speed $((PORT + i))) ${files[$((i - 1))]}"
+        [ $ok -gt 1 ] || end=$((SECONDS < end - 12 ? SECONDS + 12 : end)) # có cái đầu tiên rồi thì chờ thêm 12 giây
+      fi
     done
   done
   clean_tries
-  echo "$won"
 }
 clean_tries() { docker ps -aq -f "name=^$NAME-try" | xargs -r docker rm -f >/dev/null 2>&1; }
 
@@ -121,22 +128,28 @@ connect() {
     say "us.conf không ra được nước cho phép ($COUNTRIES), thử lại sau"
     return 1
   fi
-  local list won
+  local list found="" best kb f tries=0
   mapfile -t list < <(relays | grep .)
   say "relay $COUNTRIES đang mở cổng: ${#list[@]}/$(ls "$DIR/relay" | wc -l)"
-  docker rm -f "$NAME" >/dev/null 2>&1
+  # Relay miễn phí nhanh chậm khác nhau cả trăm lần, video tải qua relay chậm sẽ không về kịp: đo rồi mới chọn.
   while [ ${#list[@]} -gt 0 ]; do
-    won="$(race "${list[@]:0:4}")"
-    if [ -n "$won" ] && use "$won"; then return 0; fi
-    say "không dùng được: ${list[*]:0:4}"
+    tries=$((tries + 1))
+    found="$(printf '%s\n%s' "$found" "$(race "${list[@]:0:4}")" | grep . | sort -rn)"
     list=("${list[@]:4}")
+    best="$(head -1 <<< "$found")"; kb="${best%% *}"
+    if [ -n "$best" ] && { [ "$kb" -ge "$MIN_KBS" ] || [ $tries -ge 6 ]; }; then break; fi
   done
+  while read -r kb f; do
+    [ -n "$f" ] || continue
+    if use "$f"; then say "tốc độ $kb KB/s"; return 0; fi
+    say "không dùng được: $f"
+  done <<< "$(head -4 <<< "$found")"
   say "chưa có relay nào dùng được"
   return 1
 }
 
 run() {
-  local bad=0 n=0
+  local bad=0 n=0 slow=0 kb
   clean_tries # container thử còn sót nếu lần trước tắt máy giữa chừng
   trap 'clean_tries; exit 0' TERM INT
   say "giữ đường ra $COUNTRIES cho Muse ở 127.0.0.1:$PORT"
@@ -145,7 +158,15 @@ run() {
     # Mỗi 2 phút mở thử chính muse.ai: relay còn mạng nhưng Muse không vào được thì cũng phải đổi.
     if loc_ok "$(loc)" && { [ $bad -eq 0 ] && [ $((n % 6)) -ne 0 ] || muse_ok || muse_ok; }; then
       [ $bad -eq 0 ] || say "đường ra đã có lại"
-      bad=0; sleep 20; continue
+      bad=0
+      # Khoảng 10 phút đo lại 1 lần; 2 lần liền quá chậm thì đổi relay.
+      if [ ! -f "$DIR/us.conf" ] && [ $((n % 28)) -eq 1 ]; then
+        kb="$(speed)"
+        if [ "$kb" -lt $((MIN_KBS / 4)) ]; then slow=$((slow + 1)); else slow=0; fi
+        if [ $slow -ge 2 ]; then say "relay chậm ($kb KB/s), đổi relay"; slow=0; connect || bad=1; continue; fi
+        [ $slow -eq 0 ] || n=$((n - 3)) # đo lại sau 1 phút
+      fi
+      sleep 20; continue
     fi
     bad=$((bad + 1))
     # Lần đầu hỏng: chờ gluetun tự nối lại rồi mới đổi.
