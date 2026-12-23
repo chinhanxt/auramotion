@@ -644,7 +644,8 @@ export function museAccountOf(options: unknown): string | undefined {
 }
 
 async function failMuse(job: Job, kind: "image" | "video", code: string, message?: string): Promise<void> {
-  if (code === "REGION_BLOCKED" && kind === "video") await setVideoBlocked(message ?? code, isEgressProblem(message));
+  if (code === "REGION_BLOCKED" && kind === "video") await setVideoBlocked(message ?? code, { egress: isEgressProblem(message) });
+  if (code === "VIDEO_LIMIT") await setVideoBlocked("Tài khoản Muse đã hết lượt tạo video trong 7 ngày. Chat và ảnh vẫn dùng được.", { limit: true });
   await failJob(job.id, code);
 }
 
@@ -727,6 +728,7 @@ async function runMuse(job: Job & { model: { engineModel: string; options?: unkn
           fallback = code;
           break;
         }
+        if (task.errorCode === "video_limit") return await failMuse(job, kind, "VIDEO_LIMIT");
         if (code === "REGION_BLOCKED") return await failMuse(job, kind, "REGION_BLOCKED", task.error);
         return await failJob(job.id, code);
       }

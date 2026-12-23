@@ -380,6 +380,7 @@ const JOB_ERROR_TEXT: Record<string, string> = {
   QUOTA: "engine tạm hết lượt",
   ASSEMBLE_FAILED: "ghép video lỗi",
   REGION_BLOCKED: "tài khoản Muse không được tạo video ở khu vực này",
+  VIDEO_LIMIT: "Muse đã hết lượt tạo video tuần này",
   MUSE_VIDEO_UNAVAILABLE: "video Muse tạm không khả dụng",
   BAD_MEDIA: "file kết quả hỏng, đang thử lại",
   WRITE_FAILED: "AI chưa viết được prompt, đã hoàn Credit",

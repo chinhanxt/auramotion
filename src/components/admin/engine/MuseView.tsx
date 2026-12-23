@@ -42,7 +42,7 @@ type Status = {
   };
   ready: { ready?: boolean; error?: string };
   tasks: Task[];
-  videoBlocked: { at: string; message: string } | null;
+  videoBlocked: { at: string; message: string; limit?: boolean } | null;
   slots: Record<SlotType, number>;
   cookieImport: { at: string; file: string; account: string | null; ok: boolean; message: string } | null;
 };
@@ -505,7 +505,7 @@ export function MuseView({ slots }: { slots: MuseSlots }) {
         <Notice tone="danger" icon="alert" className="items-center">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <span>
-              <b className="font-semibold">Video đang bị chặn</b> · {timeAgo(s.videoBlocked.at)}
+              <b className="font-semibold">{s.videoBlocked.limit ? "Hết lượt tạo video" : "Video đang bị chặn"}</b> · {timeAgo(s.videoBlocked.at)}
               <span className="block text-xs text-muted">{s.videoBlocked.message}</span>
             </span>
             <Button

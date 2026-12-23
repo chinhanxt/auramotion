@@ -8,10 +8,11 @@ function key(): string {
 }
 
 // egress: do đường ra (VPN) của máy chủ, tự gỡ khi đường ra có lại.
-export type VideoBlock = { at: string; message: string; egress?: boolean };
+// limit: tài khoản hết lượt video (Muse tính theo 7 ngày, không báo giờ mở lại), giữ khóa đủ 6 giờ rồi mới thử lại.
+export type VideoBlock = { at: string; message: string; egress?: boolean; limit?: boolean };
 
-export async function setVideoBlocked(message: string, egress = false): Promise<void> {
-  const value: VideoBlock = { at: new Date().toISOString(), message: message.slice(0, 500), ...(egress ? { egress } : {}) };
+export async function setVideoBlocked(message: string, why: { egress?: boolean; limit?: boolean } = {}): Promise<void> {
+  const value: VideoBlock = { at: new Date().toISOString(), message: message.slice(0, 500), ...(why.egress ? { egress: true } : {}), ...(why.limit ? { limit: true } : {}) };
   await redis.set(key(), JSON.stringify(value), "EX", TTL_SEC).catch(() => null);
 }
 

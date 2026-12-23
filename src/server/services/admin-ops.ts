@@ -450,10 +450,10 @@ async function applyEgress(egress: MuseEgress | undefined): Promise<boolean> {
   if (!egress.video_ok) {
     if (block) return false;
     const now = egress.country ? `Muse đang thấy máy chủ ở ${egress.country}` : "Đường ra riêng cho Muse đang mất kết nối";
-    await setVideoBlocked(`${now}, video cần ${egress.video_country}. Tự mở lại khi có đường ra.`, true);
+    await setVideoBlocked(`${now}, video cần ${egress.video_country}. Tự mở lại khi có đường ra.`, { egress: true });
     return true;
   }
-  if (!block || (!block.egress && Date.now() - Date.parse(block.at) < REFUSED_RETRY_MS)) return false;
+  if (!block || block.limit || (!block.egress && Date.now() - Date.parse(block.at) < REFUSED_RETRY_MS)) return false;
   await clearVideoBlocked();
   return true;
 }

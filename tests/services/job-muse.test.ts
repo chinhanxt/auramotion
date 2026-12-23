@@ -249,6 +249,27 @@ describe("job MUSE video: scheduler, progress, media check, region block", () =>
     expect((await createJob(user.id, videoParams())).status).toBe("PENDING");
   });
 
+  it("video allowance used up → VIDEO_LIMIT, refund, flag that a healthy egress does not clear", async () => {
+    const admin = vi
+      .spyOn(HttpMuseClient.prototype, "admin")
+      .mockImplementation(async () => ({ egress: { proxied: true, country: "JP", video_country: "JP,US", video_ok: true } }) as never);
+    try {
+      const { syncMuseEgress } = await import("@/server/services/admin-ops");
+      const job = await createJob(user.id, videoParams());
+      const s = stub([{ status: "failed", error: "the 7-day video limit was reached", errorCode: "video_limit" }]);
+      await processJob(job.id, { muse: s.muse, pollMs: 1, scheduler: scheduler() });
+      expect(await db.job.findUniqueOrThrow({ where: { id: job.id } })).toMatchObject({ status: "FAILED", error: "VIDEO_LIMIT" });
+      expect(await balance()).toEqual({ available: "20.00", held: "0.00" });
+      expect(await getVideoBlocked()).toMatchObject({ limit: true });
+      const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60 * 60_000);
+      expect(await syncMuseEgress()).toBe(0);
+      now.mockRestore();
+      expect(await getVideoBlocked()).toMatchObject({ limit: true });
+    } finally {
+      admin.mockRestore();
+    }
+  });
+
   it("muse client maps region refusal text to REGION_BLOCKED (task + HTTP)", async () => {
     const srv = createServer((req, res) => {
       if (req.method === "POST") {
@@ -317,7 +338,7 @@ describe("job MUSE video: scheduler, progress, media check, region block", () =>
 
       // Không đặt MUSE2API_VIDEO_COUNTRY: giữ cách cũ, admin tự gỡ.
       egress = { proxied: false, country: null, video_country: null, video_ok: true };
-      await setVideoBlocked("x", true);
+      await setVideoBlocked("x", { egress: true });
       expect(await syncMuseEgress()).toBe(0);
     } finally {
       admin.mockRestore();

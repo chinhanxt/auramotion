@@ -15,6 +15,7 @@ export const JOB_ERROR_TEXT: Record<string, string> = {
   QUOTA: "engine tạm hết lượt",
   ASSEMBLE_FAILED: "ghép video lỗi",
   REGION_BLOCKED: "tài khoản Muse chưa tạo được video ở khu vực này",
+  VIDEO_LIMIT: "Muse đã hết lượt tạo video tuần này",
   MUSE_VIDEO_UNAVAILABLE: "Muse tạm không tạo được video",
   FRAME_FAILED: "không lấy được khung cuối của cảnh trước",
   SHOT_FAILED: "có cảnh tạo lỗi",
