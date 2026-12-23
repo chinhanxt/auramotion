@@ -54,8 +54,9 @@ AuraMotion dùng một muse2api **riêng** (cổng 18610, dữ liệu `data/muse
 - **Video cần đường ra Nhật hoặc Mỹ.** Muse từ chối tạo video khi thấy IP Việt Nam (ảnh và chat vẫn chạy). `scripts/muse-vpn.sh` giữ một VPN **chỉ cho muse2api** (container gluetun, proxy ở `127.0.0.1:18615`), mạng của máy không đổi:
   - Bật bằng 4 biến `MUSE_VPN_PORT`, `MUSE_VPN_COUNTRIES`, `MUSE2API_BROWSER_PROXY`, `MUSE2API_VIDEO_COUNTRY` trong `.env` (xem `.env.example`). Máy phát triển: `scripts/muse2api.sh start` tự mở VPN. Máy chủ: systemd chạy `scripts/muse-vpn.sh run`.
   - Nguồn VPN: có `data/vpn/us.conf` (WireGuard riêng) thì dùng file đó. Không có thì tự chọn relay miễn phí của VPN Gate ở Nhật hoặc Mỹ, đo tốc độ rồi chọn relay nhanh, cứ 20 giây kiểm tra 1 lần và tự đổi khi relay chết hoặc quá chậm.
-  - Cần muse2api có `upstream/egress.py` (commit `1f534c6` trở đi).
-- Muse vẫn từ chối theo vùng, hoặc VPN mất: hệ thống báo `REGION_BLOCKED`, hoàn Credit và tạm khóa video. Lỗi do VPN thì tự mở lại khi VPN có lại; Muse từ chối thì thử lại sau 30 phút (hoặc bấm *Gỡ chặn* ở admin).
+  - Cần muse2api commit `61b701d` trở đi.
+- **Hết lượt video:** gói Free của Muse giới hạn số video trong 7 ngày, tính riêng với % quota tuần. Hết thì hệ thống báo `VIDEO_LIMIT`, hoàn Credit và khóa video; ảnh và chat vẫn chạy. Nạp thêm tài khoản còn lượt ở `/admin/muse` rồi bấm *Gỡ chặn*.
+- Muse từ chối theo vùng lúc có lúc không, nên muse2api tự thử lại 2 lần. Vẫn bị từ chối, hoặc VPN mất: hệ thống báo `REGION_BLOCKED`, hoàn Credit và tạm khóa video. Lỗi do VPN thì tự mở lại khi VPN có lại; Muse từ chối thì thử lại sau 30 phút (hoặc bấm *Gỡ chặn* ở admin).
 
 ## Chỉ dùng Muse
 

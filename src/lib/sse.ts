@@ -60,6 +60,8 @@ export function createEventStream(
         console.error("[sse] không subscribe được", err);
         return finish();
       }
+      // Khách ngắt trong lúc subscribe: đã dọn rồi, không đặt bộ đếm nữa.
+      if (closed) return;
       send("ping", { t: Date.now() });
       timer = setInterval(() => send("ping", { t: Date.now() }), opts.pingMs ?? PING_MS);
     },
