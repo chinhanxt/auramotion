@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { db } from "@/lib/db";
 import { redis } from "@/lib/redis";
@@ -28,9 +31,9 @@ describe("ai gateway", () => {
     await db.$disconnect();
   });
 
-  it("gửi ảnh cho provider xem được ảnh; Muse không xem ảnh thì chuyển provider sau", async () => {
+  it("gửi ảnh cho provider xem được ảnh; provider không nhận ảnh thì chuyển provider sau", async () => {
     const muse: ProviderRun = vi.fn(async ({ images }) => {
-      if (images?.length) throw new EngineError("BAD_INPUT", "Muse chat không xem được ảnh");
+      if (images?.length) throw new EngineError("BAD_INPUT", "không nhận ảnh");
       return "muse";
     });
     const agy: ProviderRun = vi.fn(async ({ images }) => `agy:${images?.join(",")}`);
@@ -94,6 +97,21 @@ describe("ai gateway", () => {
     expect(chat).toHaveBeenCalledWith([{ role: "user", content: "p" }], expect.objectContaining({ user: "story:abc" }));
     expect((await scheduler.counts()).chat).toBe(0);
     await scheduler.reset();
+  });
+
+  it("muse đính kèm ảnh vào tin nhắn chat", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "am-gw-"));
+    const file = path.join(dir, "a.png");
+    await writeFile(file, "png");
+    const scheduler = new MuseScheduler({ prefix: `am:test:gwimg:${Date.now()}:`, slots: async () => ({ image: 1, video: 1, chat: 1, gapSec: 0, sendVideoAspect: false }) });
+    const chat = vi.fn(async () => "ok");
+    await aiText({ prompt: "p", provider: "muse", images: [file] }, { setting, muse: { chat } as unknown as HttpMuseClient, scheduler });
+    expect(chat).toHaveBeenCalledWith(
+      [{ role: "user", content: [{ type: "text", text: "p" }, { type: "image_url", image_url: { url: `data:image/png;base64,${Buffer.from("png").toString("base64")}` } }] }],
+      expect.anything(),
+    );
+    await scheduler.reset();
+    await rm(dir, { recursive: true });
   });
 
   it("extractJson repairs fences, smart quotes and trailing commas", () => {

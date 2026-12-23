@@ -19,7 +19,7 @@ import { getMuse } from "@/server/engines";
 import { agyText } from "@/server/engines/agy";
 import { codexText } from "@/server/engines/codex";
 import { getScheduler, type MuseScheduler } from "@/server/engines/muse-scheduler";
-import type { ChatMessage, HttpMuseClient } from "@/server/engines/muse";
+import type { ChatMessage, ChatPart, HttpMuseClient } from "@/server/engines/muse";
 import { EngineError } from "@/server/engines/types";
 
 // AI Gateway: viết chữ bằng agy | codex | Muse chat theo chuỗi mắt xích (provider + model + effort) của vai
@@ -53,7 +53,7 @@ export type AiTextInput = {
   validate?: (text: string) => unknown;
   // Muse (có threadKey): chưa đạt thì nhắn thêm 1 câu trong CÙNG thread trước khi chuyển provider.
   followUp?: string;
-  // Ảnh (đường dẫn PNG/JPEG trên máy) cho AI xem: agy qua ACP, codex qua `codex exec -i`; Muse chat không nhận ảnh.
+  // Ảnh (đường dẫn PNG/JPEG trên máy) cho AI xem: agy qua ACP, codex qua `codex exec -i`, Muse đính kèm vào tin nhắn.
   images?: string[];
 };
 
@@ -197,14 +197,19 @@ function defaultRunners(deps: GatewayDeps): Record<AiProvider, ProviderRun> {
       return { text: out, model: step.model, breakdown: { modelMs: Date.now() - started } };
     },
     muse: async ({ prompt, system, threadKey, signal, step, timeoutMs, images }) => {
-      if (images?.length) throw new EngineError("BAD_INPUT", "Muse chat không xem được ảnh");
       const scheduler = deps.scheduler ?? getScheduler();
       const t0 = Date.now();
       const lease = await scheduler.acquire("chat", { timeoutMs, signal });
       const done = scheduler.hold(lease);
       const t1 = Date.now();
       try {
-        const messages: ChatMessage[] = [...(system ? [{ role: "system" as const, content: system }] : []), { role: "user", content: prompt }];
+        const content: string | ChatPart[] = images?.length
+          ? [
+              { type: "text", text: prompt },
+              ...(await readImages(images)).map((i) => ({ type: "image_url" as const, image_url: { url: `data:${i.mimeType};base64,${i.data}` } })),
+            ]
+          : prompt;
+        const messages: ChatMessage[] = [...(system ? [{ role: "system" as const, content: system }] : []), { role: "user", content }];
         const text = await (deps.muse ?? getMuse()).chat(messages, { user: threadKey, model: step.model, timeoutMs, signal });
         return { text, model: step.model ?? "muse-chat", breakdown: { sessionMs: t1 - t0, modelMs: Date.now() - t1 } };
       } finally {

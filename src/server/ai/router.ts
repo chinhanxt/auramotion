@@ -1,9 +1,11 @@
 import type { PromptSkill } from "@prisma/client";
 import { db } from "@/lib/db";
 import { aiText, type GatewayDeps } from "@/server/ai/gateway";
+import { getAiRoles } from "@/server/ai/roles";
 
 // Bộ chọn skill 2 tầng (~60 skill):
 //  Tầng 1 (luật, ~0 ms): chấm điểm từ khóa không dấu → ~10 ứng viên. Thắng áp đảo thì chọn luôn.
+//  Chuỗi `router` chỉ có Muse thì dừng ở tầng 1 (Muse chat không đủ nhanh, lại tốn lượt).
 //  Tầng 2 (AI nhanh): AI đọc ý tưởng + 10 ứng viên (tên, lĩnh vực, mô tả) → chọn đúng 1 slug.
 
 export type RoutableSkill = Pick<PromptSkill, "slug" | "name" | "description" | "sort"> & Partial<Pick<PromptSkill, "category" | "tags">>;
@@ -139,6 +141,8 @@ export async function routeSkill(
     return done(first.skill, "rule", top.map((t) => t.skill.slug));
   }
   if (skills.length === 1) return done(skills[0], "rule", [skills[0].slug]);
+  const chain = deps.role?.chain ?? (deps.roles ?? (await getAiRoles())).router.chain;
+  if (chain.every((s) => s.provider === "muse")) return done(first.score > 0 ? first.skill : skills.sort((a, b) => a.sort - b.sort)[0], "rule", top.map((t) => t.skill.slug));
   try {
     const cands = top.map((t) => t.skill);
     const res = await aiText(

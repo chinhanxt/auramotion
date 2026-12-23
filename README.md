@@ -51,11 +51,15 @@ AuraMotion dùng một muse2api **riêng** (cổng 18610, dữ liệu `data/muse
 - Nạp tài khoản: `/admin/muse` → *Nhập cookie* (JSON EditThisCookie hoặc chuỗi `Cookie`).
 - Mỗi tài khoản chia **loại việc** Ảnh / Video / Chat; hoặc ghim đích danh cho 1 model (Admin → Model → *Tài khoản Muse*). Một tài khoản duy nhất vẫn dùng được cho mọi loại.
 - Cần muse2api có `meta.kinds` và header `X-Muse-Account` (repo muse2api, commit `fa9e13d` trở đi).
-- **Video cần đường ra Mỹ.** Muse từ chối tạo video khi thấy IP Việt Nam (ảnh và chat vẫn chạy). `scripts/muse-vpn.sh` giữ một VPN **chỉ cho muse2api** (container gluetun, proxy ở `127.0.0.1:18615`), mạng của máy không đổi:
-  - Bật bằng 3 biến `MUSE_VPN_PORT`, `MUSE2API_BROWSER_PROXY`, `MUSE2API_VIDEO_COUNTRY` trong `.env` (xem `.env.example`). Máy phát triển: `scripts/muse2api.sh start` tự mở VPN. Máy chủ: systemd chạy `scripts/muse-vpn.sh run`.
-  - Nguồn VPN: có `data/vpn/us.conf` (WireGuard, máy chủ Mỹ) thì dùng file đó. Không có thì tự chọn relay Mỹ miễn phí của VPN Gate, cứ 20 giây kiểm tra 1 lần và tự đổi khi relay chết.
-  - Cần muse2api có `upstream/egress.py` (commit `ec22373` trở đi).
+- **Video cần đường ra Nhật hoặc Mỹ.** Muse từ chối tạo video khi thấy IP Việt Nam (ảnh và chat vẫn chạy). `scripts/muse-vpn.sh` giữ một VPN **chỉ cho muse2api** (container gluetun, proxy ở `127.0.0.1:18615`), mạng của máy không đổi:
+  - Bật bằng 4 biến `MUSE_VPN_PORT`, `MUSE_VPN_COUNTRIES`, `MUSE2API_BROWSER_PROXY`, `MUSE2API_VIDEO_COUNTRY` trong `.env` (xem `.env.example`). Máy phát triển: `scripts/muse2api.sh start` tự mở VPN. Máy chủ: systemd chạy `scripts/muse-vpn.sh run`.
+  - Nguồn VPN: có `data/vpn/us.conf` (WireGuard riêng) thì dùng file đó. Không có thì tự chọn relay miễn phí của VPN Gate ở Nhật hoặc Mỹ, cứ 20 giây kiểm tra 1 lần và tự đổi khi relay chết.
+  - Cần muse2api có `upstream/egress.py` (commit `2e950d1` trở đi).
 - Muse vẫn từ chối theo vùng, hoặc VPN mất: hệ thống báo `REGION_BLOCKED`, hoàn Credit và tạm khóa video. Lỗi do VPN thì tự mở lại khi VPN có lại; Muse từ chối thì thử lại sau 30 phút (hoặc bấm *Gỡ chặn* ở admin).
+
+## Chỉ dùng Muse
+
+`npm run muse-only`: viết prompt, kịch bản, xem ảnh, tạo ảnh và video đều qua Muse, tắt mọi model Google / OpenAI (bật lại trong admin). Máy chủ đang chạy chế độ này, không cần cài agy hay codex.
 
 ## Google (agy) và OpenAI (codex)
 
@@ -74,7 +78,7 @@ Ví dụ đang chạy trên máy dev1 (systemd, tự mở cùng máy):
 
 ```bash
 docker (Postgres + Redis, restart: unless-stopped)
-auramotion-muse-vpn.service   # đường ra Mỹ riêng cho Muse
+auramotion-muse-vpn.service   # VPN riêng cho Muse
 auramotion-muse2api.service → auramotion-app.service → auramotion-worker.service
 auramotion-tunnel.service   # Cloudflare quick tunnel (địa chỉ tạm); có tên miền thì dùng named tunnel
 ```

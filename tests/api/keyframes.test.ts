@@ -74,6 +74,8 @@ describe("keyframes: 3 ảnh khởi đầu rồi chọn 1 ảnh làm khung đầ
       expect((r.params as { pickGroup?: string; imageCount?: number }).pickGroup).toBe(res.body.group);
       expect((r.params as { imageCount?: number }).imageCount).toBe(1);
     }
+    // Mỗi ảnh một bố cục riêng.
+    expect(rows.map((r) => (r.params as { keyframe?: number }).keyframe).sort()).toEqual([0, 1, 2]);
     expect((await getBalance(user.id)).held.toNumber()).toBe(q.body.cost);
 
     // Ảnh 2 xong → tạo video từ ảnh đó.

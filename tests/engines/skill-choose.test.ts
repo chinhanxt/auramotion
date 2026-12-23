@@ -75,6 +75,14 @@ describe("routeSkill 2 tầng", () => {
     expect(seen[0].match(/^\d+\. /gm)?.length).toBeLessThanOrEqual(CANDIDATES);
   });
 
+  it("chuỗi router chỉ có Muse thì chọn bằng tầng 1, không gọi AI", async () => {
+    const muse = vi.fn();
+    const r = await routeSkill({ kind: "image", idea: "review tai nghe mới mua, ảnh cầm tay" }, { skills: image, runners: { muse }, role: { chain: [{ provider: "muse" }] } });
+    expect(r.route.method).toBe("rule");
+    expect(r.skill).toBeTruthy();
+    expect(muse).not.toHaveBeenCalled();
+  });
+
   it("AI trả bậy thì quay về tầng 1", async () => {
     const r = await routeSkill(
       { kind: "image", idea: "review tai nghe mới mua, ảnh cầm tay" },

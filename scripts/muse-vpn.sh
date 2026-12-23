@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
-# Đường ra Mỹ CHỈ cho Muse: container gluetun mở proxy HTTP ở 127.0.0.1:$MUSE_VPN_PORT, mạng của máy giữ nguyên.
-# Muse chỉ cho tạo video khi thấy IP ở nước được hỗ trợ (ảnh và chat thì không cần).
+# Đường ra nước ngoài CHỈ cho Muse: container gluetun mở proxy HTTP ở 127.0.0.1:$MUSE_VPN_PORT, mạng của máy giữ nguyên.
+# Muse chỉ cho tạo video khi thấy IP ở nước được hỗ trợ (ảnh và chat thì không cần). Đã thử tạo video thật được: JP, US (KR bị Muse từ chối).
 # Dùng: bash scripts/muse-vpn.sh start|stop|restart|status|run   (run = chạy trước mặt, cho systemd)
-# Nguồn VPN: data/vpn/us.conf (WireGuard, máy chủ Mỹ) nếu có; không có thì tự chọn relay Mỹ miễn phí của
-# VPN Gate. Cứ 20 giây kiểm tra 1 lần, mất đường ra Mỹ thì nối lại hoặc đổi relay.
-# .env: MUSE_VPN_PORT, MUSE2API_BROWSER_PROXY=http://127.0.0.1:<cổng đó>, MUSE2API_VIDEO_COUNTRY=US
+# Nguồn VPN: data/vpn/us.conf (WireGuard riêng) nếu có; không có thì tự chọn relay miễn phí của VPN Gate ở các nước
+# trong MUSE_VPN_COUNTRIES (Nhật có vài chục relay, Mỹ chỉ vài cái). Cứ 20 giây kiểm tra 1 lần, mất đường ra thì
+# nối lại hoặc đổi relay.
+# .env: MUSE_VPN_PORT, MUSE_VPN_COUNTRIES, MUSE2API_BROWSER_PROXY=http://127.0.0.1:<cổng đó>,
+#       MUSE2API_VIDEO_COUNTRY=<cùng danh sách nước>
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 env_of() { grep -E "^$1=" .env 2>/dev/null | tail -1 | cut -d= -f2- | tr -d "\"'"; }
 PORT="${MUSE_VPN_PORT:-$(env_of MUSE_VPN_PORT)}"; PORT="${PORT:-18615}"
+COUNTRIES="${MUSE_VPN_COUNTRIES:-$(env_of MUSE_VPN_COUNTRIES)}"; COUNTRIES="${COUNTRIES:-JP,US}"
 NAME="${MUSE_VPN_NAME:-auramotion-muse-vpn}"
 IMAGE="${MUSE_VPN_IMAGE:-qmcgaw/gluetun@sha256:6de0e8b9654e44b83eb74b78777b5d8acd05d157362bdd990086745a7412a468}"
 DIR="$ROOT/data/vpn"; PID="$ROOT/data/muse-vpn.pid"; LOG="$ROOT/data/logs/muse-vpn.log"
@@ -17,35 +20,36 @@ mkdir -p "$DIR/relay" "$ROOT/data/logs"; chmod 700 "$DIR"
 
 say() { echo "$(date '+%F %T') $*"; }
 loc() { curl -s -m 8 -x "http://127.0.0.1:${1:-$PORT}" https://www.cloudflare.com/cdn-cgi/trace | sed -n 's/^loc=//p'; }
+loc_ok() { [ -n "$1" ] && [[ ",$COUNTRIES," == *",$1,"* ]]; } # loc_ok <nước>
 muse_ok() { [ "$(curl -s -m 20 -o /dev/null -w '%{http_code}' -x "http://127.0.0.1:${1:-$PORT}" https://muse.ai/)" = 200 ]; }
-# Chờ tối đa $1 giây tới khi ra ở Mỹ và mở được muse.ai.
+# Chờ tối đa $1 giây tới khi ra ở nước cho phép và mở được muse.ai.
 wait_us() {
   local end=$((SECONDS + $1))
   while [ $SECONDS -lt $end ]; do
-    if [ "$(loc)" = US ]; then muse_ok && return 0; fi
+    if loc_ok "$(loc)"; then muse_ok && return 0; fi
     sleep 2
   done
   return 1
 }
 
-up() { # up <tên container> <cổng> <file cấu hình>
+up() { # up <tên container> <cổng> <file cấu hình> [restart policy]
   local vpn=(-e VPN_TYPE=wireguard -v "$3:/gluetun/wireguard/wg0.conf:ro")
   [[ "$3" == *.conf ]] || vpn=(-e VPN_TYPE=openvpn -e OPENVPN_CUSTOM_CONFIG=/gluetun/custom.conf -e OPENVPN_USER=vpn
     -e OPENVPN_PASSWORD=vpn -e OPENVPN_CIPHERS=AES-128-CBC,AES-256-GCM,AES-128-GCM -v "$3:/gluetun/custom.conf:ro")
   docker rm -f "$1" >/dev/null 2>&1
-  docker run -d --name "$1" --restart unless-stopped --cap-add NET_ADMIN --device /dev/net/tun \
+  docker run -d --name "$1" --restart "${4:-unless-stopped}" --cap-add NET_ADMIN --device /dev/net/tun \
     --log-opt max-size=1m --log-opt max-file=2 -p "127.0.0.1:$2:8888" \
     -e VPN_SERVICE_PROVIDER=custom -e HTTPPROXY=on -e BLOCK_MALICIOUS=off "${vpn[@]}" "$IMAGE" >/dev/null
 }
 
-# Gộp danh sách VPN Gate mới vào các relay Mỹ đã biết (danh sách đổi liên tục, relay cũ thường vẫn sống), thăm dò
+# Gộp danh sách VPN Gate mới vào các relay đã biết (danh sách đổi liên tục, relay cũ thường vẫn sống), thăm dò
 # song song rồi in tên file của relay đang mở cổng: relay từng dùng được trước, sau đó tới relay nhanh.
 relays() {
   curl -sf -m 40 https://www.vpngate.net/api/iphone/ -o "$DIR/list.csv.new" && mv "$DIR/list.csv.new" "$DIR/list.csv"
-  python3 -I - "$DIR" <<'PY'
+  python3 -I - "$DIR" "$COUNTRIES" <<'PY'
 import base64, csv, pathlib, re, socket, sys, time
 from concurrent.futures import ThreadPoolExecutor
-root = pathlib.Path(sys.argv[1]); pool = root / "relay"
+root = pathlib.Path(sys.argv[1]); pool = root / "relay"; countries = sys.argv[2].split(",")
 # Chỉ giữ các dòng cấu hình cần thiết của file tải về.
 KEEP = {"client", "dev", "proto", "remote", "cipher", "auth", "resolv-retry", "nobind", "persist-key", "persist-tun", "verb"}
 speed = {}
@@ -54,7 +58,7 @@ try:
 except OSError:
     rows = []
 for d in (dict(zip([c.lstrip("#") for c in rows[0]], r)) for r in rows[1:]):
-    if d.get("CountryShort") != "US" or not re.fullmatch(r"[0-9.]+", d.get("IP", "")):
+    if d.get("CountryShort") not in countries or not re.fullmatch(r"[0-9.]+", d.get("IP", "")):
         continue
     text = base64.b64decode(d.get("OpenVPN_ConfigData_Base64") or "").decode(errors="ignore").replace("\r", "")
     blocks = re.findall(r"^<(ca|cert|key)>\n(.*?)^</\1>", text, re.S | re.M)
@@ -88,15 +92,15 @@ print("\n".join(up))
 PY
 }
 
-# Nối thử tối đa 4 relay cùng lúc (cổng PORT+1..4), in relay đầu tiên ra ở US và mở được muse.ai.
+# Nối thử tối đa 4 relay cùng lúc (cổng PORT+1..4), in relay đầu tiên ra ở nước cho phép và mở được muse.ai.
 race() {
   local i n=0 end won=""; local files=("$@")
-  for f in "${files[@]}"; do n=$((n + 1)); up "$NAME-try$n" $((PORT + n)) "$DIR/relay/$f"; done
+  for f in "${files[@]}"; do n=$((n + 1)); up "$NAME-try$n" $((PORT + n)) "$DIR/relay/$f" no; done
   end=$((SECONDS + 60))
   while [ -z "$won" ] && [ $SECONDS -lt $end ]; do
     sleep 3
     for i in $(seq $n); do
-      if [ "$(curl -s -m 4 -x "http://127.0.0.1:$((PORT + i))" https://www.cloudflare.com/cdn-cgi/trace | sed -n 's/^loc=//p')" = US ] \
+      if loc_ok "$(curl -s -m 4 -x "http://127.0.0.1:$((PORT + i))" https://www.cloudflare.com/cdn-cgi/trace | sed -n 's/^loc=//p')" \
         && muse_ok $((PORT + i)); then won="${files[$((i - 1))]}"; break; fi
     done
   done
@@ -108,18 +112,18 @@ clean_tries() { docker ps -aq -f "name=^$NAME-try" | xargs -r docker rm -f >/dev
 use() { # use <relay>: nối vào cổng chính, nhớ relay dùng được
   up "$NAME" "$PORT" "$DIR/relay/$1" && wait_us 50 || return 1
   { grep -vxF "$1" "$DIR/good" 2>/dev/null; echo "$1"; } | tail -20 > "$DIR/good.new"; mv "$DIR/good.new" "$DIR/good"
-  say "đã nối relay ${1%.ovpn}, ra ở US"
+  say "đã nối relay ${1%.ovpn}, ra ở $(loc)"
 }
 
 connect() {
   if [ -f "$DIR/us.conf" ]; then
-    up "$NAME" "$PORT" "$DIR/us.conf" && wait_us 60 && { say "đã nối WireGuard us.conf, ra ở US"; return 0; }
-    say "us.conf không ra được Mỹ, thử lại sau"
+    up "$NAME" "$PORT" "$DIR/us.conf" && wait_us 60 && { say "đã nối WireGuard us.conf, ra ở $(loc)"; return 0; }
+    say "us.conf không ra được nước cho phép ($COUNTRIES), thử lại sau"
     return 1
   fi
   local list won
   mapfile -t list < <(relays | grep .)
-  say "relay Mỹ đang mở cổng: ${#list[@]}/$(ls "$DIR/relay" | wc -l)"
+  say "relay $COUNTRIES đang mở cổng: ${#list[@]}/$(ls "$DIR/relay" | wc -l)"
   docker rm -f "$NAME" >/dev/null 2>&1
   while [ ${#list[@]} -gt 0 ]; do
     won="$(race "${list[@]:0:4}")"
@@ -127,17 +131,20 @@ connect() {
     say "không dùng được: ${list[*]:0:4}"
     list=("${list[@]:4}")
   done
-  say "chưa có relay Mỹ nào dùng được"
+  say "chưa có relay nào dùng được"
   return 1
 }
 
 run() {
-  local bad=0
+  local bad=0 n=0
+  clean_tries # container thử còn sót nếu lần trước tắt máy giữa chừng
   trap 'clean_tries; exit 0' TERM INT
-  say "giữ đường ra Mỹ cho Muse ở 127.0.0.1:$PORT"
+  say "giữ đường ra $COUNTRIES cho Muse ở 127.0.0.1:$PORT"
   while true; do
-    if [ "$(loc)" = US ]; then
-      [ $bad -eq 0 ] || say "đường ra Mỹ đã có lại"
+    n=$((n + 1))
+    # Mỗi 2 phút mở thử chính muse.ai: relay còn mạng nhưng Muse không vào được thì cũng phải đổi.
+    if loc_ok "$(loc)" && { [ $bad -eq 0 ] && [ $((n % 6)) -ne 0 ] || muse_ok || muse_ok; }; then
+      [ $bad -eq 0 ] || say "đường ra đã có lại"
       bad=0; sleep 20; continue
     fi
     bad=$((bad + 1))
@@ -154,7 +161,7 @@ stop() {
 }
 start() {
   if ! alive; then setsid bash "$0" run >> "$LOG" 2>&1 < /dev/null & echo $! > "$PID"; fi
-  wait_us 110 && echo "muse-vpn: Muse ra mạng ở US (127.0.0.1:$PORT)" || { echo "muse-vpn: chưa ra được Mỹ, đang thử tiếp, xem $LOG" >&2; return 1; }
+  wait_us 110 && echo "muse-vpn: Muse ra mạng ở $(loc) (127.0.0.1:$PORT)" || { echo "muse-vpn: chưa có đường ra, đang thử tiếp, xem $LOG" >&2; return 1; }
 }
 
 case "${1:-status}" in
@@ -162,6 +169,6 @@ case "${1:-status}" in
   start) start ;;
   stop) stop ;;
   restart) stop; start ;;
-  status) l="$(loc)"; echo "muse-vpn: ${l:-không có mạng} (127.0.0.1:$PORT)"; [ "$l" = US ] ;;
+  status) l="$(loc)"; echo "muse-vpn: ${l:-không có mạng} (127.0.0.1:$PORT)"; loc_ok "$l" ;;
   *) echo "dùng: $0 start|stop|restart|status|run" >&2; exit 2 ;;
 esac

@@ -14,7 +14,8 @@ type MuseTask = {
 
 export type MuseTaskView = { status: MuseTaskStatus; urls: string[]; progress: number; error?: string; errorCode?: string };
 
-export type ChatMessage = { role: "system" | "user" | "assistant"; content: string };
+export type ChatPart = { type: "text"; text: string } | { type: "image_url"; image_url: { url: string } };
+export type ChatMessage = { role: "system" | "user" | "assistant"; content: string | ChatPart[] };
 
 const REQUEST_TIMEOUT_MS = 30_000;
 

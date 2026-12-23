@@ -411,7 +411,7 @@ export async function createKeyframes(userId: string, input: KeyframesInput): Pr
         userId,
         { kind: "image", modelId: imageModel.id, prompt: p.prompt, aspectRatio: p.aspectRatio, imageCount: 1, ...(p.autoWrite ? { autoWrite: true } : {}) },
         plan,
-        { extraParams: { pickGroup: group } },
+        { extraParams: { pickGroup: group, keyframe: i } },
       ),
     );
   }
@@ -591,6 +591,18 @@ const FRAMING_HINT: Record<string, string> = {
   "4:5": "vertical 4:5 framing",
 };
 
+// 3 ảnh khởi đầu cùng 1 prompt sẽ gần giống nhau: mỗi ảnh một bố cục, góc máy và ánh sáng riêng để có cái mà chọn.
+export const KEYFRAME_LOOKS = [
+  "wide eye-level shot, the whole subject small inside its surroundings with generous empty space, bright airy daylight, light background",
+  "extreme close-up from a low side angle, the subject fills the frame and its texture is sharp, dramatic low side light, dark moody background, shallow depth of field",
+  "seen from directly above, flat graphic composition with a few matching objects neatly arranged around the subject, hard sunlight with crisp long shadows, bold solid-colour background",
+];
+
+function keyframeLook(params: unknown): string {
+  const look = KEYFRAME_LOOKS[Number((params as { keyframe?: unknown } | null)?.keyframe ?? -1)];
+  return look ? `\n\nComposition of this version, replacing any framing, angle, lighting or background described above: ${look}. Keep the same subject, its colours and materials, and any place the text names.` : "";
+}
+
 async function buildRequest(
   job: Job & { model: { engineModel: string; provider?: ModelProvider; options?: unknown } },
   opts: { omitVideoSize?: boolean } = {},
@@ -609,6 +621,7 @@ async function buildRequest(
   }
   const written = Boolean((job.params as { written?: unknown } | null)?.written);
   let prompt = written ? job.prompt : buildPrompt(job.prompt, preset);
+  if (p.kind === "image") prompt += keyframeLook(job.params);
   const omitSize = p.kind === "video" && opts.omitVideoSize === true;
   if (omitSize) prompt = `${prompt}, ${FRAMING_HINT[p.aspectRatio] ?? `${p.aspectRatio} framing`}`;
   return {

@@ -35,7 +35,7 @@ stop() {
 start() {
   if running; then echo "muse2api đang chạy (pid $(cat "$PID_FILE"))"; return; fi
   [ -x "${MUSE2API_DIR:-}/.venv/bin/python" ] || { echo "MUSE2API_DIR chưa đúng" >&2; exit 1; }
-  # Có MUSE_VPN_PORT: mở đường ra Mỹ riêng cho Muse trước (chưa nối được vẫn chạy: ảnh và chat chờ VPN tự nối lại).
+  # Có MUSE_VPN_PORT: mở VPN riêng cho Muse trước (chưa nối được vẫn chạy: ảnh và chat chờ VPN tự nối lại).
   [ -z "${MUSE_VPN_PORT:-}" ] || bash scripts/muse-vpn.sh start || true
   setsid "$MUSE2API_DIR/.venv/bin/python" -m muse2api >> "$ROOT/data/logs/muse2api.log" 2>&1 < /dev/null &
   echo $! > "$PID_FILE"

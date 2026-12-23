@@ -13,7 +13,7 @@ import { clearVideoBlocked, getVideoBlocked, setVideoBlocked } from "@/server/en
 import { MuseScheduler, SlotBusyError, type MuseSlots } from "@/server/engines/muse-scheduler";
 import { EngineError, type MediaRequest } from "@/server/engines/types";
 import { getBalance } from "@/server/services/credit";
-import { createJob, processJob } from "@/server/services/job";
+import { createJob, createKeyframes, processJob } from "@/server/services/job";
 import { startFree } from "@/server/services/plan";
 import type { GenerationParams } from "@/server/services/pricing";
 import { setSetting } from "@/server/services/settings";
@@ -122,6 +122,18 @@ describe("job MUSE video: scheduler, progress, media check, region block", () =>
     expect((done.params as { result?: unknown }).result).toEqual({ width: 320, height: 240, durationSec: 1 });
     expect(s.submitted[0].omitSize).toBeUndefined();
     expect(s.submitted[0].prompt).toBe("a fox runs");
+  });
+
+  it("3 ảnh khởi đầu: cùng ý tưởng nhưng mỗi ảnh gửi Muse một bố cục riêng", async () => {
+    const { jobs } = await createKeyframes(user.id, { prompt: "a linen shirt", aspectRatio: "9:16", video: { modelId: videoModel } });
+    const prompts: string[] = [];
+    for (const job of jobs) {
+      const s = stub([{ status: "failed", error: "x" }]);
+      await processJob(job.id, { muse: s.muse, pollMs: 1, scheduler: scheduler(), engines: { AGY: { generate: async () => ({ files: [] }) } } as never });
+      prompts.push(s.submitted[0].prompt);
+    }
+    expect(prompts.every((x) => x.startsWith("a linen shirt"))).toBe(true);
+    expect(new Set(prompts).size).toBe(3);
   });
 
   it("ảnh Muse lỗi (task lỗi hoặc gửi lỗi) → chuyển sang model ảnh agy, chạy lại, giữ giá", async () => {
